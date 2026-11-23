@@ -1,16 +1,12 @@
 #ifndef UV_GLOBALS_H
 #define UV_GLOBALS_H
 
-// Must be defined before Arduino.h/HardwareSerial.h are first pulled in (this header is
-// that first touchpoint for every .cpp in the sketch). Default AVR RX buffer is only 64
-// bytes with no flow control, giving a little headroom against a blocking wait elsewhere
-// stalling ESP_SERIAL reads.
-// IMPORTANT: keep this <=256. Past 256, HardwareSerial.h widens its ring-buffer index
-// from uint8_t to uint16_t -- but only on AVR cores new enough to have that adaptive
-// typedef. On an older core, a >256 buffer with 8-bit indices wraps at 256 while the
-// array is actually larger, desyncing the ring buffer and losing *more* data than the
-// default, not less. This is real headroom (2x default) without touching that boundary.
-#define SERIAL_RX_BUFFER_SIZE 128
+// The serial RX buffers are the AVR core's default 64 bytes, with no flow control.
+// A #define SERIAL_RX_BUFFER_SIZE here does NOT change that: the core's HardwareSerial.cpp
+// is compiled separately and never sees it (it only made this sketch's view of the class
+// disagree with the core's). Raising it would take a build flag, not a sketch #define.
+// So any line longer than 64 bytes (e.g. the ESP's BMPD: chunks) must arrive while the
+// Mega is actively reading -- do slow work before acking, not after.
 
 #include <Arduino.h>
 #include <Wire.h>

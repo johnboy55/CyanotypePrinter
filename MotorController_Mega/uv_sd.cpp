@@ -1,4 +1,5 @@
 #include "uv_sd.h"
+#include "uv_menu.h"  // oledHeader, for the Wi-Fi BMP upload progress screen
 
 const char CONFIG_FILE_PATH[] = "/config/uv.cfg";
 
@@ -185,7 +186,7 @@ bool loadCalibrationFile(const String &path) {
   return (n == 16);
 }
 // --- LUT upload from the ESP8266 (Wi-Fi) ---------------------------------------------
-// Stop-and-wait, every line acked, so no burst ever comes near the 128-byte RX buffer:
+// Stop-and-wait, every line acked, so no burst ever comes near the 64-byte RX buffer:
 //   ESP -> "LUTB:<name>"                 Mega -> "LUTACK"
 //   ESP -> "LUTD:<i>,<v>,<v>,<v>,<v>"     Mega -> "LUTACK"   (i = 0, 4, 8, 12)
 //   ESP -> "LUTE"                        Mega -> "LUTOK:<name>.txt" or "LUTERR:<why>"
@@ -275,4 +276,145 @@ int handleEspLutLine(const String &line) {
     return 2;
   }
   return 0;
+}
+
+// --- BMP upload from the ESP8266 (Wi-Fi) ---------------------------------------------
+// Same stop-and-wait idea as the LUT upload, for print images:
+//   ESP -> "BMPB:<name>"                   Mega -> "BMPACK"
+//   ESP -> "BMPD:<seq>,<hex>,<sum>"        Mega -> "BMPACK"   (<=48 bytes per line)
+//   ESP -> "BMPE:<total bytes>"            Mega -> "BMPOK:<name>.bmp"
+//   ESP -> "BMPX"                          (abort; Mega deletes the partial file)
+// Any step can answer "BMPERR:<why>" instead. <seq> counts from 0; <sum> is the 16-bit sum
+// of the chunk's bytes, in hex. A repeat of the previous <seq> is re-acked without being
+// written again, so a lost ack can't duplicate data. Each BMPD line is up to ~110 chars,
+// MORE than the 64-byte RX buffer, so the Mega must be actively reading while a line
+// arrives: every slow step (SD write, OLED redraw) happens before the ack, never after.
+//
+// Once BMPB is accepted the Mega stays in receiveEspBmp() until the transfer ends or goes
+// quiet for 5 s: chunks then arrive back to back instead of once per menu redraw. The file
+// is written to /prints/<name>.tmp and only renamed to <name>.bmp when complete.
+static const uint8_t BMP_NAME_MAX = 24;
+static const unsigned long BMP_IDLE_TIMEOUT_MS = 5000;
+
+static bool bmpNameOk(const String &n) {
+  if (n.length() == 0 || n.length() > BMP_NAME_MAX) return false;
+  for (unsigned i = 0; i < n.length(); i++) {
+    char c = n[i];
+    if (!isalnum((unsigned char)c) && c != '_' && c != '-') return false;
+  }
+  return true;
+}
+
+static int hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static void bmpReplyErr(const __FlashStringHelper *why) {
+  ESP_SERIAL.print(F("BMPERR:")); ESP_SERIAL.println(why);
+}
+
+static void drawBmpProgress(const char *name, uint32_t bytes) {
+  oledHeader(F("Print via Wi-Fi"));
+  display.setCursor(0, 20); display.print(F("Receiving:"));
+  display.setCursor(0, 30); display.print(name);
+  display.setCursor(0, 42); display.print(bytes); display.print(F(" bytes"));
+  display.sendBuffer();
+}
+
+// Runs the whole transfer once BMPB:<name> has arrived. Returns true if a new file was
+// saved to /prints.
+static bool receiveEspBmp(const String &name) {
+  if (!SD.exists("/prints")) SD.mkdir("/prints");
+  char tmpPath[40], finalPath[40], nameBuf[BMP_NAME_MAX + 1];
+  name.toCharArray(nameBuf, sizeof(nameBuf));
+  snprintf(tmpPath, sizeof(tmpPath), "/prints/%s.tmp", nameBuf);
+  snprintf(finalPath, sizeof(finalPath), "/prints/%s.bmp", nameBuf);
+  if (SD.exists(tmpPath)) SD.remove(tmpPath);
+  File f = SD.open(tmpPath, FILE_WRITE);
+  if (!f) { bmpReplyErr(F("can't create file on SD")); return false; }
+
+  // Slow work (OLED redraws, which take tens of ms) only ever happens *before* an ack:
+  // after the ack the ESP sends the next ~110-byte line straight away, and the real RX
+  // buffer is only 64 bytes (see uv_globals.h), so the loop must be reading by then.
+  drawBmpProgress(nameBuf, 0);
+  ESP_SERIAL.println(F("BMPACK"));
+
+  static char line[128];
+  uint8_t len = 0;
+  long expectSeq = 0;
+  uint32_t written = 0, lastDrawn = 0;
+  unsigned long lastByte = millis();
+  bool ok = false;
+
+  while (millis() - lastByte < BMP_IDLE_TIMEOUT_MS) {
+    if (!ESP_SERIAL.available()) continue;
+    char c = ESP_SERIAL.read();
+    lastByte = millis();
+    if (c != '\n') {
+      if (c != '\r' && len < sizeof(line) - 1) line[len++] = c;
+      continue;
+    }
+    line[len] = '\0';
+    len = 0;
+
+    if (strncmp(line, "BMPD:", 5) == 0) {
+      char *p = line + 5;
+      char *c1 = strchr(p, ',');
+      char *c2 = c1 ? strchr(c1 + 1, ',') : nullptr;
+      if (!c1 || !c2) { bmpReplyErr(F("bad chunk")); break; }
+      long seq = atol(p);
+      if (seq == expectSeq - 1) { ESP_SERIAL.println(F("BMPACK")); continue; }  // resend: ack again
+      if (seq != expectSeq) { bmpReplyErr(F("chunk out of order")); break; }
+      char *hex = c1 + 1;
+      int hexLen = c2 - hex;
+      if (hexLen <= 0 || hexLen % 2 || hexLen > 96) { bmpReplyErr(F("bad chunk")); break; }
+      uint8_t buf[48];
+      uint16_t sum = 0;
+      bool hexOk = true;
+      for (int i = 0; i < hexLen / 2; i++) {
+        int hi = hexNibble(hex[2 * i]), lo = hexNibble(hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) { hexOk = false; break; }
+        buf[i] = (uint8_t)((hi << 4) | lo);
+        sum += buf[i];
+      }
+      if (!hexOk || (uint16_t)strtoul(c2 + 1, nullptr, 16) != sum) { bmpReplyErr(F("checksum mismatch")); break; }
+      if (f.write(buf, hexLen / 2) != (size_t)(hexLen / 2)) { bmpReplyErr(F("SD write failed (card full?)")); break; }
+      written += hexLen / 2;
+      expectSeq++;
+      if (written - lastDrawn >= 2048) { drawBmpProgress(nameBuf, written); lastDrawn = written; }
+      ESP_SERIAL.println(F("BMPACK"));  // last: the next line starts arriving right after
+    } else if (strncmp(line, "BMPE:", 5) == 0) {
+      if ((uint32_t)atol(line + 5) != written) { bmpReplyErr(F("size mismatch")); break; }
+      f.close();
+      if (SD.exists(finalPath)) SD.remove(finalPath);
+      if (!SD.rename(tmpPath, finalPath)) { bmpReplyErr(F("SD rename failed")); SD.remove(tmpPath); return false; }
+      ESP_SERIAL.print(F("BMPOK:")); ESP_SERIAL.print(nameBuf); ESP_SERIAL.println(F(".bmp"));
+      ok = true;
+      break;
+    } else if (strcmp(line, "BMPX") == 0) {
+      break;  // sender gave up; no reply expected
+    }
+    // Anything else (the ESP's '#' debug lines, status chatter) is ignored mid-transfer.
+  }
+
+  if (!ok) {
+    f.close();
+    SD.remove(tmpPath);
+  }
+  return ok;
+}
+
+int handleEspBmpLine(const String &line) {
+  if (!line.startsWith(F("BMPB:"))) {
+    // A stray data/end line with no transfer open: refuse it so the sender stops waiting.
+    if (line.startsWith(F("BMPD:")) || line.startsWith(F("BMPE:"))) { bmpReplyErr(F("no transfer")); return 1; }
+    return line == F("BMPX") ? 1 : 0;
+  }
+  String name = line.substring(5);
+  name.trim();
+  if (!bmpNameOk(name)) { bmpReplyErr(F("bad name")); return 1; }
+  return receiveEspBmp(name) ? 2 : 1;
 }

@@ -73,12 +73,26 @@ The ESP32 intercepts this JSON, strips out the network overhead, and compresses 
 
 - **HTTP:** `POST /lut?name=<name>`. The body is the LUT file text: 16 comma-separated seconds. The name can be 1–19 characters, using only letters, numbers, `_` and `-`. Entry 0 must be 0, values must not decrease, and the max must be ≤ 600 s.
 - **Reply:** `{"ok":true,"file":"<name>.txt"}`, or `{"ok":false,"error":"..."}` with HTTP 400 for a bad LUT, 409 while printing, or 503 if the Mega didn't answer.
-- **ESP → Mega UART:** stop-and-wait, and every line is acknowledged, so no burst gets near the Mega's 128-byte RX buffer:
+- **ESP → Mega UART:** stop-and-wait, and every line is acknowledged, so no burst gets near the Mega's 64-byte RX buffer:
   - `LUTB:<name>` → `LUTACK`
   - `LUTD:<i>,<v>,<v>,<v>,<v>` for i = 0, 4, 8, 12 → `LUTACK` each
   - `LUTE` → `LUTOK:<name>.txt` once saved and loaded
   - Any step can instead answer `LUTERR:<reason>`, which abandons the transfer.
 - The Mega only services these lines from the **main menu** or the **ESP32 screen**. Mid-print or deep in a submenu it doesn't read them, so the ESP times out after 3 s and returns an error saying to leave the printer on the main menu.
+
+**4. Print image upload (V1.0 Standard sketch only)**
+
+`MotorController_ESP32_Status` also accepts a print image over Wi-Fi. The Mega saves it as `/prints/<name>.bmp` on the SD card; it doesn't start printing, so you pick it from the **Print** menu as usual. The status page has an upload box ("Add a print image").
+
+- **HTTP:** `POST /bmp?name=<name>` as a multipart form with the file in field `file`, e.g. `curl -F file=@target.bmp "http://<printer>/bmp?name=target"`. The name is 1–24 characters, using only letters, numbers, `_` and `-`; without `name`, the uploaded filename is used. Accepted: uncompressed 8-bit grayscale (plain palette, index = gray level) or 24-bit BMP, at most 150 px wide and 512 KB.
+- **Reply:** `{"ok":true,"file":"<name>.bmp","bytes":N}`, or `{"ok":false,"error":"..."}` with 400 for a file the printer can't print, 409 while printing, 413 if too big, 502/503 if the Mega refused or didn't answer.
+- **Speed:** about 3–4 KB/s, so a 1.5 KB calibration target takes under a second and a 30 KB image about 10 s.
+- **ESP → Mega UART:** streamed and stop-and-wait, so neither side ever holds the whole file:
+  - `BMPB:<name>` → `BMPACK`. The Mega then stays in a receive loop until the transfer ends or goes quiet for 5 s.
+  - `BMPD:<seq>,<hex>,<sum>` → `BMPACK`, with up to 48 bytes per line. That's about 110 characters, more than the Mega's 64-byte RX buffer, so the Mega does all slow work (SD writes, OLED redraws) before it acks and is already reading when the next line arrives. `<sum>` is the 16-bit byte sum in hex. A repeated `<seq>` is re-acked without being written again.
+  - `BMPE:<total bytes>` → `BMPOK:<name>.bmp`. The file is written as `<name>.tmp` and renamed only once complete, so a failed upload never leaves a half-written `.bmp`.
+  - `BMPX` from the ESP abandons the transfer; any step can answer `BMPERR:<reason>`.
+- Like LUT uploads, the Mega only starts a transfer from the **main menu** or the **ESP32 screen**.
 
 ## III. Protocol: Mega to Printhead (The Hardware UART Dictionary)
 

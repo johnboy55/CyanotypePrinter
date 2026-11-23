@@ -15,5 +15,9 @@ bool loadCalibrationFile(const String &path);
 // Returns 0 if the line isn't part of it, 1 if consumed, 2 if a new LUT was just saved
 // to /calibrations and loaded (caller may want to tell the operator).
 int handleEspLutLine(const String &line);
+// Handles BMPB:<name> from the ESP8266 (print-image upload, see uv_sd.cpp), receiving the
+// whole file into /prints/<name>.bmp before returning. Returns 0 if the line isn't part of
+// the protocol, 1 if consumed (including a failed transfer), 2 if a new file was saved.
+int handleEspBmpLine(const String &line);
 
 #endif

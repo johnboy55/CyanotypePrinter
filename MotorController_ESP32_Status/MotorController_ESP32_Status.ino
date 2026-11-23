@@ -9,6 +9,8 @@
  * - Accepts a new exposure LUT over Wi-Fi (POST /lut, or the upload
  *   box on the status page) and hands it to the Mega, which saves it to
  *   /calibrations on the SD card and loads it -- see sendLutToMega()
+ * - Accepts print images too (POST /bmp, multipart), streamed through to
+ *   the Mega, which saves them to /prints -- see handleBmpUploadData()
  * - Sibling of MotorController_ESP32/ (the OS-1.0 OpenSauce variant's
  *   pixel-art design tool), kept in its own directory so that project
  *   is untouched and can be reflashed later -- only one of the two
@@ -66,6 +68,7 @@ const size_t MEGA_LINE_MAX = 64;   // longest protocol line from the Mega is ~30
 bool wifiWasConnected = false;
 unsigned long lastWifiReport = 0;
 const unsigned long WIFI_REPORT_MS = 10000;
+bool wifiScanned = false;  // network scan done for the current outage (see reportWifiFailure)
 
 // Reply to the LUT-upload handshake (LUTACK / LUTOK:<file> / LUTERR:<why>), captured by
 // handleMegaLine() while sendLutToMega() is waiting on it.
@@ -100,7 +103,9 @@ void handleMegaLine(String line) {
   } else if (line.startsWith("TEMP:")) {
     ledTempC = line.substring(5).toInt();
     lastTempMs = millis();
-  } else if (line == "LUTACK" || line.startsWith("LUTOK:") || line.startsWith("LUTERR:")) {
+  } else if (line == "LUTACK" || line.startsWith("LUTOK:") || line.startsWith("LUTERR:") ||
+             line == "BMPACK" || line.startsWith("BMPOK:") || line.startsWith("BMPERR:")) {
+    // Replies to the LUT and BMP upload handshakes, both waited on by lutStep().
     lutReply = line;
     lutReplyReady = true;
   }
@@ -123,11 +128,11 @@ void pumpMegaSerial() {
 // Sends one handshake line and waits for the Mega's reply. The Mega only services LUT
 // lines from its main menu / ESP32 screen, so a timeout here means it's printing or
 // sitting in a submenu.
-bool lutStep(const String &out, String &reply) {
+bool lutStep(const String &out, String &reply, unsigned long timeoutMs = 3000) {
   lutReplyReady = false;
   MEGA_SERIAL.println(out);
   unsigned long start = millis();
-  while (millis() - start < 3000) {
+  while (millis() - start < timeoutMs) {
     pumpMegaSerial();
     if (lutReplyReady) { reply = lutReply; return true; }
     delay(2);
@@ -154,6 +159,178 @@ String sendLutToMega(const String &name, const float vals[16], String &savedFile
   if (!reply.startsWith("LUTOK:")) return "printer refused: " + reply.substring(7);
   savedFile = reply.substring(6);
   return "";
+}
+
+// ============================================================
+// --- BMP upload: browser -> ESP (multipart, streamed) -> Mega -> SD /prints ---
+// ============================================================
+// The file is never held whole in RAM: the header is buffered just long enough to
+// validate it, then everything is forwarded to the Mega 48 bytes per acked line (see
+// handleEspBmpLine() in MotorController_Mega/uv_sd.cpp for the protocol).
+
+const int BMP_MAX_WIDTH = 150;            // MAX_IMG_WIDTH on the Mega
+const uint32_t BMP_MAX_BYTES = 512UL * 1024;
+const uint8_t BMP_CHUNK = 48;             // ~110-char BMPD lines; the Mega reads them as they arrive (its RX buffer is only 64 bytes)
+
+struct BmpUpload {
+  String name;
+  String error;          // set on the first failure; later data is ignored
+  int httpCode = 200;
+  bool megaOpen = false; // BMPB accepted, Mega is in its receive loop
+  uint8_t hdr[1200];     // file + info header + up to 256 palette entries
+  size_t hdrLen = 0, hdrNeed = 54;
+  bool hdrDone = false;
+  uint8_t chunk[BMP_CHUNK];
+  uint8_t chunkLen = 0;
+  long seq = 0;
+  uint32_t total = 0;
+  String savedFile;
+} bmp;
+
+static uint32_t le32(const uint8_t *p) { return p[0] | (p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint16_t le16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+
+static void bmpFail(int code, const String &msg) {
+  if (bmp.error.length()) return;
+  bmp.error = msg;
+  bmp.httpCode = code;
+  if (bmp.megaOpen) { MEGA_SERIAL.println("BMPX"); bmp.megaOpen = false; }
+}
+
+static String megaRefusal(const String &reply) {
+  int colon = reply.indexOf(':');
+  return "printer refused: " + (colon >= 0 ? reply.substring(colon + 1) : reply);
+}
+
+static void bmpSendChunk() {
+  if (bmp.chunkLen == 0 || bmp.error.length()) return;
+  static const char HEX_DIGITS[] = "0123456789ABCDEF";
+  String line = "BMPD:" + String(bmp.seq) + ",";
+  line.reserve(120);
+  uint16_t sum = 0;
+  for (uint8_t i = 0; i < bmp.chunkLen; i++) {
+    line += HEX_DIGITS[bmp.chunk[i] >> 4];
+    line += HEX_DIGITS[bmp.chunk[i] & 0x0F];
+    sum += bmp.chunk[i];
+  }
+  line += "," + String(sum, HEX);
+  String reply;
+  // One resend on timeout: the Mega re-acks a repeated seq without writing it twice.
+  if (!lutStep(line, reply, 2000) && !lutStep(line, reply, 2000)) {
+    bmpFail(503, "printer stopped answering mid-transfer");
+    return;
+  }
+  if (reply != "BMPACK") { bmp.megaOpen = false; bmpFail(502, megaRefusal(reply)); return; }
+  bmp.seq++;
+  bmp.chunkLen = 0;
+}
+
+static void bmpPush(const uint8_t *data, size_t n) {
+  for (size_t i = 0; i < n && !bmp.error.length(); i++) {
+    bmp.chunk[bmp.chunkLen++] = data[i];
+    if (bmp.chunkLen == BMP_CHUNK) bmpSendChunk();
+  }
+}
+
+// Checks the buffered header. Returns "" if the printer can print this file. Also sets
+// bmp.hdrNeed to how much of the header (incl. palette) must be buffered to finish.
+static String bmpCheckHeader(bool final) {
+  const uint8_t *h = bmp.hdr;
+  if (h[0] != 'B' || h[1] != 'M') return "not a BMP file";
+  uint32_t infoSize = le32(h + 14);
+  int32_t width = (int32_t)le32(h + 18), height = (int32_t)le32(h + 22);
+  uint16_t bpp = le16(h + 28);
+  uint32_t comp = le32(h + 30), clrUsed = le32(h + 46);
+  if (infoSize < 40 || infoSize > 124) return "unsupported BMP header";
+  if (comp != 0) return "BMP must be uncompressed";
+  if (bpp != 8 && bpp != 24) return "BMP must be 8-bit grayscale or 24-bit color (this one is " + String(bpp) + "-bit)";
+  if (width < 1 || width > BMP_MAX_WIDTH) return "image is " + String(width) + " px wide; the printer's max is " + String(BMP_MAX_WIDTH);
+  if (height == 0 || height > 4000 || height < -4000) return "bad image height";
+  if (bpp == 8) {
+    uint32_t entries = clrUsed ? clrUsed : 256;
+    if (entries > 256) return "bad palette";
+    bmp.hdrNeed = 14 + infoSize + 4 * entries;
+    if (!final) return "";
+    // The printer reads 8-bit pixel values as gray levels directly, ignoring the palette,
+    // so only an identity grayscale palette (index i = gray i) prints as it looks.
+    const uint8_t *pal = h + 14 + infoSize;
+    for (uint32_t i = 0; i < entries; i++) {
+      if (pal[4 * i] != i || pal[4 * i + 1] != i || pal[4 * i + 2] != i)
+        return "8-bit BMP must use a plain grayscale palette -- save it as grayscale or as 24-bit";
+    }
+  } else {
+    bmp.hdrNeed = 14 + infoSize;
+  }
+  return "";
+}
+
+static void bmpHeaderBytes(const uint8_t *data, size_t n) {
+  size_t i = 0;
+  while (i < n && !bmp.hdrDone && !bmp.error.length()) {
+    size_t take = min(n - i, bmp.hdrNeed - bmp.hdrLen);
+    memcpy(bmp.hdr + bmp.hdrLen, data + i, take);
+    bmp.hdrLen += take;
+    i += take;
+    if (bmp.hdrLen < bmp.hdrNeed) break;
+    // Enough for the fixed part: this may grow hdrNeed to cover the palette.
+    String err = bmpCheckHeader(false);
+    if (err.length()) { bmpFail(400, err); return; }
+    if (bmp.hdrLen < bmp.hdrNeed) continue;
+    err = bmpCheckHeader(true);
+    if (err.length()) { bmpFail(400, err); return; }
+    bmp.hdrDone = true;
+    String reply;
+    if (!lutStep("BMPB:" + bmp.name, reply)) {
+      bmpFail(503, "printer didn't answer -- leave it on the main menu (not printing) and try again");
+      return;
+    }
+    if (reply != "BMPACK") { bmpFail(502, megaRefusal(reply)); return; }
+    bmp.megaOpen = true;
+    bmpPush(bmp.hdr, bmp.hdrLen);
+  }
+  if (i < n && bmp.hdrDone) bmpPush(data + i, n - i);
+}
+
+static String sanitizeName(String s, unsigned maxLen) {
+  int dot = s.lastIndexOf('.');
+  if (dot > 0) s = s.substring(0, dot);
+  String out;
+  for (unsigned i = 0; i < s.length() && out.length() < maxLen; i++) {
+    char c = s[i];
+    out += (isalnum((unsigned char)c) || c == '_' || c == '-') ? c : '_';
+  }
+  return out;
+}
+
+// Upload callback: called with each piece of the multipart file as it arrives.
+void handleBmpUploadData() {
+  HTTPUpload &up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    bmp.name = ""; bmp.error = ""; bmp.httpCode = 200; bmp.megaOpen = false;
+    bmp.hdrLen = 0; bmp.hdrNeed = 54; bmp.hdrDone = false; bmp.chunkLen = 0;
+    bmp.seq = 0; bmp.total = 0; bmp.savedFile = "";
+    String name = server.hasArg("name") && server.arg("name").length() ? server.arg("name") : up.filename;
+    bmp.name = sanitizeName(name, 24);
+    if (!bmp.name.length()) bmpFail(400, "name must use letters, numbers, _ or -");
+    else if (printerState == PS_PRINTING) bmpFail(409, "printer is busy printing -- try again when it's idle");
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (bmp.error.length()) return;
+    bmp.total += up.currentSize;
+    if (bmp.total > BMP_MAX_BYTES) { bmpFail(413, "file is larger than 512 KB"); return; }
+    bmpHeaderBytes(up.buf, up.currentSize);
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (bmp.error.length()) return;
+    if (!bmp.hdrDone) { bmpFail(400, "file is too short to be a BMP"); return; }
+    bmpSendChunk();
+    if (bmp.error.length()) return;
+    String reply;
+    if (!lutStep("BMPE:" + String(bmp.total), reply, 5000)) { bmpFail(503, "printer didn't confirm the save"); return; }
+    bmp.megaOpen = false;
+    if (!reply.startsWith("BMPOK:")) { bmpFail(502, megaRefusal(reply)); return; }
+    bmp.savedFile = reply.substring(6);
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    bmpFail(400, "upload was interrupted");
+  }
 }
 
 // ============================================================
@@ -188,11 +365,12 @@ const char index_html[] PROGMEM = R"rawliteral(
         #temp-value.unknown { color: #888; font-size: 24px; }
         #temp-label { color: #aaa; font-size: 14px; margin-top: 4px; }
 
-        #lut-card { max-width: 420px; margin: 24px auto 0 auto; padding: 16px; border-radius: 8px; background: #2a2a2a; text-align: left; }
-        #lut-card h2 { font-size: 16px; margin: 0 0 10px 0; }
-        #lut-card input[type=text] { width: 100%; box-sizing: border-box; padding: 8px; font-size: 16px; margin: 8px 0; background: #111; color: #fff; border: 1px solid #444; border-radius: 6px; }
-        #lut-card button { padding: 10px 14px; font-size: 15px; border-radius: 6px; border: none; background: #4d79ff; color: #fff; }
-        #lut-msg { margin-top: 10px; font-size: 14px; }
+        .card { max-width: 420px; margin: 24px auto 0 auto; padding: 16px; border-radius: 8px; background: #2a2a2a; text-align: left; }
+        .card h2 { font-size: 16px; margin: 0 0 10px 0; }
+        .card input[type=text] { width: 100%; box-sizing: border-box; padding: 8px; font-size: 16px; margin: 8px 0; background: #111; color: #fff; border: 1px solid #444; border-radius: 6px; }
+        .card button { padding: 10px 14px; font-size: 15px; border-radius: 6px; border: none; background: #4d79ff; color: #fff; }
+        .card .hint { color: #999; font-size: 13px; margin-top: 6px; }
+        #lut-msg, #bmp-msg { margin-top: 10px; font-size: 14px; }
         .ok { color: #7CFC7C; } .err { color: #ff8888; }
     </style>
 </head>
@@ -209,12 +387,21 @@ const char index_html[] PROGMEM = R"rawliteral(
         <div id="temp-label">Printhead LED Temp</div>
     </div>
 
-    <div id="lut-card">
+    <div id="lut-card" class="card">
         <h2>Load a LUT</h2>
         <input type="file" id="lut-file" accept=".txt,text/plain">
         <input type="text" id="lut-name" maxlength="19" placeholder="name (letters, numbers, _ -)">
         <button id="lut-send">Send to printer</button>
         <div id="lut-msg"></div>
+    </div>
+
+    <div id="bmp-card" class="card">
+        <h2>Add a print image</h2>
+        <input type="file" id="bmp-file" accept=".bmp,image/bmp">
+        <input type="text" id="bmp-name" maxlength="24" placeholder="name (letters, numbers, _ -)">
+        <button id="bmp-send">Send to printer</button>
+        <div class="hint">8-bit grayscale or 24-bit BMP, up to 150 px wide. Saved to /prints; start it from the printer's Print menu. Leave the printer on its main menu while sending.</div>
+        <div id="bmp-msg"></div>
     </div>
 
     <script>
@@ -283,6 +470,27 @@ const char index_html[] PROGMEM = R"rawliteral(
                 lutMsg.className = d.ok ? 'ok' : 'err';
                 lutMsg.textContent = d.ok ? ('Saved and loaded ' + d.file) : d.error;
             } catch (e) { lutMsg.className = 'err'; lutMsg.textContent = 'Request failed: ' + e; }
+        };
+
+        const bmpFile = document.getElementById('bmp-file');
+        const bmpName = document.getElementById('bmp-name');
+        const bmpMsg = document.getElementById('bmp-msg');
+        bmpFile.onchange = () => {
+            const f = bmpFile.files[0];
+            if (f && !bmpName.value) bmpName.value = f.name.replace(/\.bmp$/i, '').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 24);
+        };
+        document.getElementById('bmp-send').onclick = async () => {
+            const f = bmpFile.files[0];
+            if (!f) { bmpMsg.className = 'err'; bmpMsg.textContent = 'Choose a .bmp file first.'; return; }
+            bmpMsg.className = ''; bmpMsg.textContent = 'Sending ' + Math.round(f.size / 1024) + ' KB (about ' + Math.max(1, Math.round(f.size / 3500)) + ' s)...';
+            const form = new FormData();
+            form.append('file', f, f.name);
+            try {
+                const r = await fetch('/bmp?name=' + encodeURIComponent(bmpName.value), { method: 'POST', body: form });
+                const d = await r.json();
+                bmpMsg.className = d.ok ? 'ok' : 'err';
+                bmpMsg.textContent = d.ok ? ('Saved /prints/' + d.file + ' -- pick it from Print on the printer') : d.error;
+            } catch (e) { bmpMsg.className = 'err'; bmpMsg.textContent = 'Request failed: ' + e; }
         };
     </script>
 </body>
@@ -375,6 +583,20 @@ void handleLutUpload() {
   server.send(200, "application/json", out);
 }
 
+// POST /bmp?name=<name>   multipart form, field "file": the .bmp
+// Runs after handleBmpUploadData() has streamed the whole file through.
+void handleBmpUploadDone() {
+  if (bmp.error.length()) { sendJsonError(bmp.httpCode, bmp.error); return; }
+  if (!bmp.savedFile.length()) { sendJsonError(400, "no file received (send it as multipart field \"file\")"); return; }
+  StaticJsonDocument<128> doc;
+  doc["ok"] = true;
+  doc["file"] = bmp.savedFile;
+  doc["bytes"] = bmp.total;
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
 // ============================================================
 // --- Setup & Loop ---
 // ============================================================
@@ -397,6 +619,31 @@ static void reportWifiFailure() {
     case WL_DISCONNECTED:   Serial.println(" (disconnected / still trying)"); break;
     default:                Serial.println(); break;
   }
+  // A scan aborts the connect attempt in progress (the router then logs reason 8,
+  // "leaving"), and a slow router/DHCP can need longer than one report interval.
+  // So scan only once per outage, and only restart the attempt when it has
+  // actually failed -- otherwise leave the SDK's own retrying alone.
+  bool failed = (s == WL_NO_SSID_AVAIL || s == WL_CONNECT_FAILED
+#ifdef ESP8266
+                 || s == WL_WRONG_PASSWORD
+#endif
+                 );
+  // After some failures (e.g. reason 202, auth failed) the SDK stops retrying but
+  // status stays 7, so also restart -- without a scan -- every 3rd report (~30 s).
+  static uint8_t quietReports = 0;
+  // Never scan while an attempt may still be in progress: the scan aborts it
+  // (reason 8), and the immediate re-login was then refused (reason 202).
+  if (!failed || wifiScanned) {
+    if (++quietReports >= 3) {
+      quietReports = 0;
+      Serial.println("# Restarting the connect attempt");
+      WiFi.disconnect();
+      WiFi.begin(ssid, password);
+    }
+    return;
+  }
+  quietReports = 0;
+  wifiScanned = true;
   int n = WiFi.scanNetworks();
   Serial.print("# Networks visible: "); Serial.println(n);
   bool found = false;
@@ -439,6 +686,17 @@ void setup() {
   // Station only, and don't reuse credentials an older sketch saved to flash.
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+#ifdef ESP8266
+  // Keep the radio on. The default modem sleep naps between beacons, and on the
+  // ZenWiFi mesh that missed beacons (disconnect reason 200) and the ESP flapped
+  // on and off the network every ~30 s. Costs ~70 mA; it's powered from the printer.
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  // 802.11g only. The ZenWiFi (Wi-Fi 6) stopped answering the ESP's 11n join
+  // attempts -- no disconnect reason at all -- while phones still joined fine.
+  // 11g is plenty for a status page and BMP uploads.
+  WiFi.setPhyMode(WIFI_PHY_MODE_11G);
+#endif
+  WiFi.setAutoReconnect(true);
   WiFi.disconnect();
   delay(100);
   WiFi.begin(ssid, password);
@@ -449,6 +707,7 @@ void setup() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/lut", HTTP_POST, handleLutUpload);
+  server.on("/bmp", HTTP_POST, handleBmpUploadDone, handleBmpUploadData);
   server.begin();
   Serial.println("# Web server started.");
 
@@ -466,6 +725,10 @@ void loop() {
   if (up && !wifiWasConnected) {
     Serial.print("# Connected. Open Browser to: http://");
     Serial.println(WiFi.localIP());
+    Serial.print("# Joined AP "); Serial.print(WiFi.BSSIDstr());
+    Serial.print("  ch "); Serial.print(WiFi.channel());
+    Serial.print("  "); Serial.print(WiFi.RSSI()); Serial.println(" dBm");
+    wifiScanned = false;
   } else if (!up && wifiWasConnected) {
     Serial.println("# Wi-Fi lost, reconnecting");
     lastWifiReport = millis();

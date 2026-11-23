@@ -1032,6 +1032,16 @@ static void showWifiLutLoaded() {
   delay(1800);
 }
 
+// Shown after a print image arrives over Wi-Fi (handleEspBmpLine in uv_sd.cpp). It's
+// only saved, not printed: the operator picks it from Print like any other file.
+static void showWifiBmpSaved() {
+  oledHeader(F("Print via Wi-Fi"));
+  display.setCursor(0, 20); display.print(F("Saved to /prints"));
+  display.setCursor(0, 34); display.print(F("Print > pick it"));
+  display.sendBuffer();
+  delay(1800);
+}
+
 void menuESP32Control() {
   String ip = F("waiting...");
   espOnline = false;
@@ -1084,6 +1094,9 @@ void menuESP32Control() {
           redraw = true;
         } else if ((lutResult = handleEspLutLine(line)) != 0) {
           if (lutResult == 2) { showWifiLutLoaded(); redraw = true; }
+        } else if ((lutResult = handleEspBmpLine(line)) != 0) {
+          if (lutResult == 2) showWifiBmpSaved();
+          redraw = true;  // the transfer drew its own progress screen
         } else if (espOnline && line.startsWith(F("PSTART:"))) {
           int c1 = line.indexOf(','); int c2 = line.indexOf(',', c1 + 1);
           int pw = (c1 > 0 && c2 > 0) ? line.substring(7, c1).toInt() : 0;
@@ -1228,8 +1241,10 @@ void menuMain() {
       eLen = 0;
       String line = String(eBuf); line.trim();
       if (line.length() == 0 || line[0] == '#') continue;
+      int r;
       if (line.startsWith(F("IP:"))) setLastEspIp(line.substring(3));
-      else if (handleEspLutLine(line) == 2) showWifiLutLoaded();
+      else if ((r = handleEspLutLine(line)) != 0) { if (r == 2) showWifiLutLoaded(); }
+      else if (handleEspBmpLine(line) == 2) showWifiBmpSaved();
     } else if (eLen < sizeof(eBuf) - 1) {
       eBuf[eLen++] = c;
     }  // else: overlong line -- drop the rest of it rather than grow

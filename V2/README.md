@@ -51,7 +51,7 @@ changes; prints up to 800 x 800 mm. What the firmware does for them:
   always arrives going up, so play in the screws shifts every square by the same amount and never changes the gap.
 - **Large prints.** Paper height is measured at most `map_spacing_mm` (150) apart, up to 9 x 9 points.
 
-**Matching the LEDs with the light sensor.** An AS7331 UV sensor (SparkFun breakout, I2C 0x74) sits in the bed under a
+**Matching the LEDs with the light sensor.** An AS7331 UV sensor (on its own small board, I2C 0x74) sits in the bed under a
 0.3 mm pinhole. The firmware moves each LED's square across the pinhole in 0.25 mm steps, which gives all the light in
 the square, its size, where it sits, and how even it is.
 

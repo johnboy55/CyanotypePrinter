@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include "WebPage.h"
+#include "WifiWhy.h"
 #include "HeadProtocol.h"
 
 LogTee con;
@@ -233,13 +234,14 @@ void begin(HeadState &h, CheckSummary &sum) {
     WiFi.setHostname("cyanohead");
     WiFi.setAutoReconnect(true);
     WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) { ws.drops++; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    wifiwhy::watch();
+    con.printf("Wi-Fi: joining \"%s\"\n", ssid.c_str());
     WiFi.begin(ssid.c_str(), pass.c_str());
-    con.printf("Wi-Fi: joining \"%s\"", ssid.c_str());
-    for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) { delay(250); Serial.print('.'); }
-    con.println();
+    for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) { delay(250); wifiwhy::follow(con); }
     joined = WiFi.status() == WL_CONNECTED;
     ws.drops = 0;                      // don't count disconnects from the joining attempts
-    if (joined) { sampleWifi(); con.printf("Wi-Fi: joined, channel %d, signal %d dBm (%s)\n", WiFi.channel(), ws.rssi, rssiQuality(ws.rssi)); }
+    if (joined) { sampleWifi(); wifiwhy::follow(con); }
+    else wifiwhy::explain(con, ssid.c_str(), pass.c_str());
   }
   if (!joined) {
     WiFi.mode(WIFI_AP);
@@ -260,7 +262,9 @@ void begin(HeadState &h, CheckSummary &sum) {
 
 void poll() {
   if (!started || inPoll) return;
-  if (millis() - lastSample >= 2000) { lastSample = millis(); sampleWifi(); }
+  if (millis() - lastSample >= 2000) { lastSample = millis(); sampleWifi();
+    if (!busy && (WiFi.getMode() & WIFI_MODE_STA)) { inPoll = true; wifiwhy::follow(con); inPoll = false; }
+  }
   if (busy && millis() - lastPoll < 20) return;   // during commands, at most every 20 ms
   lastPoll = millis();
   inPoll = true;

@@ -77,6 +77,7 @@ static void help() {
   Serial.println(
       "check                   self-check, moves nothing\n"
       "status | drivers | i2c  what is going on; motor driver registers; bus scan\n"
+      "wifi                    signal and address, or why it did not connect\n"
       "home | park | headup    jobs (clear the bed first)\n"
       "jog x|y <mm>            move that far\n"
       "measure                 find the far-end switches and store the travel\n"
@@ -109,6 +110,7 @@ static void command(String line) {
   if (w == "help" || w == "?") help();
   else if (w == "check") selfCheck();
   else if (w == "status") showStatus();
+  else if (w == "wifi") web::wifiReport(Serial);
   else if (w == "drivers") tmcbus::report(Serial);
   else if (w == "i2c") { for (int i = 8; i < 120; i++) { Wire.beginTransmission(i); if (!Wire.endTransmission()) Serial.printf("  0x%02X\n", i); } }
   else if (w == "home") submit(printer::HOME);

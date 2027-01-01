@@ -5,6 +5,7 @@
 #include "Printer.h"
 #include "Store.h"
 #include "WebPage.h"
+#include "WifiWhy.h"
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <WiFi.h>
@@ -13,6 +14,24 @@ namespace web {
 
 static WebServer server(80);
 static bool ownNet = false;
+static String why;                                          // what was said about a failed connection, for "wifi"
+static volatile bool settled = false;                       // the start-up attempt is over, why no longer changes
+
+class Both : public Print {                                 // to the serial port and into why
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *b, size_t n) override { Serial.write(b, n); why.concat((const char *)b, n); return n; }
+};
+
+void wifiReport(Print &out) {
+  if (!settled) { out.println("Wi-Fi: still trying, ask again in half a minute"); return; }
+  if (ownNet) {
+    out.print(why);
+    out.printf("Wi-Fi: on its own network CyanoPrinter, address %s. Restart the board to try again\n", address().c_str());
+  } else if (WiFi.status() == WL_CONNECTED) {
+    out.printf("Wi-Fi: connected to \"%s\", channel %d, signal %d dBm (%s), address %s, %lu failures since start\n", WiFi.SSID().c_str(),
+               (int)WiFi.channel(), (int)WiFi.RSSI(), wifiwhy::strength(WiFi.RSSI()), address().c_str(), (unsigned long)wifiwhy::failures);
+  } else wifiwhy::printReason(out, "not connected now, last reason");
+}
 
 std::string address() {
   IPAddress a = ownNet ? WiFi.softAPIP() : WiFi.localIP();
@@ -118,18 +137,24 @@ static void task(void *) {
   Settings s = store::settings();
   WiFi.persistent(false);                                   // no flash writes: they would hold up the step interrupts
   WiFi.setHostname("cyanotype");
-  if (s.wifiSsid.size()) {
+  Both log;
+  if (s.wifiSsid.empty()) log.println("Wi-Fi: no wifi_ssid in the settings");
+  else {
+    wifiwhy::watch();
+    log.printf("Wi-Fi: joining \"%s\"\n", s.wifiSsid.c_str());
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
     WiFi.setAutoReconnect(true);
     WiFi.begin(s.wifiSsid.c_str(), s.wifiPass.c_str());
-    for (int i = 0; i < 80 && WiFi.status() != WL_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(250));
+    for (int i = 0; i < 80 && WiFi.status() != WL_CONNECTED; i++) { vTaskDelay(pdMS_TO_TICKS(250)); wifiwhy::follow(log); }
+    if (WiFi.status() != WL_CONNECTED) wifiwhy::explain(log, s.wifiSsid, s.wifiPass);
   }
   if (WiFi.status() != WL_CONNECTED) {                      // decided once at start-up: no scanning and restarting in a loop
     ownNet = true;
     WiFi.mode(WIFI_AP);
     WiFi.softAP("CyanoPrinter", "cyanotype");
   }
+  settled = true;
   MDNS.begin("cyanotype");
   const char *keep[] = {"X-Printer"};
   server.collectHeaders(keep, 1);
@@ -162,7 +187,11 @@ static void task(void *) {
   server.on("/upload", HTTP_POST, uploadDone, uploadPart);
   server.begin();
   Serial.printf("web page: http://%s (http://cyanotype.local)%s\n", address().c_str(), ownNet ? ", own network CyanoPrinter, password cyanotype" : "");
-  while (true) { server.handleClient(); vTaskDelay(pdMS_TO_TICKS(3)); }
+  for (uint32_t n = 0;; n++) {
+    server.handleClient();
+    if (!ownNet && n % 128 == 0) wifiwhy::follow(Serial);
+    vTaskDelay(pdMS_TO_TICKS(3));
+  }
 }
 
 void begin() { xTaskCreatePinnedToCore(task, "web", 10240, nullptr, 2, nullptr, 0); }

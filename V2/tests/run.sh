@@ -6,5 +6,6 @@ if ! cmp ../MainBoard/HeadLink.h ../PrintHead/HeadLink.h; then
   echo "FAIL: the two copies of HeadLink.h differ. Copy the newer one over the other and flash both boards."
   exit 1
 fi
+if ! cmp ../MainBoard/WifiWhy.h ../PrintHead/WifiWhy.h; then echo "FAIL: the two copies of WifiWhy.h differ."; exit 1; fi
 ${CXX:-g++} -std=c++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -o "$out" \
   test_core.cpp ../MainBoard/PrintPlan.cpp ../MainBoard/Bmp.cpp ../MainBoard/Settings.cpp && "$out" ../../SDCard

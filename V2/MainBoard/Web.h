@@ -7,4 +7,5 @@
 namespace web {
 void begin();               // joins the network from uv.cfg, or opens its own; runs in its own task
 std::string address();
+void wifiReport(Print &out);   // connected or not, and why not
 }

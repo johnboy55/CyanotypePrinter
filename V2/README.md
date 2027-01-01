@@ -108,6 +108,10 @@ The web page is at http://cyanotype.local (set `wifi_ssid` and `wifi_pass`), or 
 *CyanoPrinter*, password `cyanotype`. Anyone on the network can use it unless `web_password` is set (user name
 `printer`). It can offer a print and stop one. Starting takes ENTER on the panel, so somebody has looked at the bed.
 
+If the Wi-Fi does not connect, the serial log says why: the reason, the signal, and whether the network was seen at all.
+Type `wifi` on the main board to read it again. The head does the same for its own console. The password is never shown.
+Both boards only have 2.4 GHz. They try once at start-up, so restart after changing a setting.
+
 ## Not done yet
 
 Updates over Wi-Fi, the pixel editor, PNG files, exposing while moving.

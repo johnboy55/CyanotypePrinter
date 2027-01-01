@@ -11,6 +11,7 @@
 #include "../MainBoard/PrintPlan.h"
 #include "../MainBoard/Settings.h"
 #include "../MainBoard/StepProfile.h"
+#include "../MainBoard/WifiWhy.h"
 
 static int checks = 0, failed = 0;
 #define CHECK(c) do { checks++; if (!(c)) { failed++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -297,9 +298,18 @@ static void testLight() {
   ref = 5000; CHECK(matchTrims(d, 4, ref, t) != ""); d[2] = 0; ref = 0; CHECK(matchTrims(d, 4, ref, t).find("LED 3") == 0);
 }
 
+static void testWifi() {
+  using namespace wifiwhy;
+  CHECK(std::string(meaning(15)).find("password") != std::string::npos && std::string(meaning(201)).find("not found") != std::string::npos);
+  CHECK(settingsProblem("net", "12345678") == "" && settingsProblem("net", "") == "");
+  CHECK(settingsProblem("", "") != "" && settingsProblem("net", "1234567") != "" && settingsProblem("net", "pass\xc3\xa9word") != "");
+  CHECK(settingsProblem("net", "secret1").find("secret1") == std::string::npos);
+  CHECK(lookAlike("My Net", "my-net") && !lookAlike("net", "net") && !lookAlike("net", "net2") && !lookAlike("--", "__"));
+}
+
 int main(int argc, char **argv) {
   if (argc > 1) sd = argv[1];
-  testLink(); testLut(); testPlan(); testBmp(); testSettings(); testSteps(); testLight();
+  testLink(); testLut(); testPlan(); testBmp(); testSettings(); testSteps(); testLight(); testWifi();
   printf("%d checks, %d failed\n", checks, failed);
   return failed ? 1 : 0;
 }

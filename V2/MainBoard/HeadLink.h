@@ -75,10 +75,10 @@ inline const char *headStateName(uint8_t s) {
 
 // Settings stored on the head (int32 values).
 enum : uint8_t {
-  K_USTEPS_PER_MM = 1,   // Z microsteps per mm = 200 * 16 / screw lead in mm: 400 for 8 mm lead, 3200 for Tr8x1
+  K_USTEPS_PER_MM = 1,   // Z microsteps per mm = 200 * 16 / screw lead in mm: 3200 for the Tr8x1 (V1 had Tr8x8: 400)
   K_PROBE_OFFSET_UM,     // aperture height above the surface at the moment the probe triggers
   K_Z_GAP_UM,            // printing gap, for reference only: the main board adds its own z_gap_um
-  K_Z_MIN_UM,            // lowest aperture height allowed
+  K_Z_MIN_UM,            // least aperture height above the lowest surface probed
   K_PROBE_SAFE_UM,       // height to rise to before deploying the probe
   K_Z_TRAVEL_UM,         // longest move searching for Z-max or the surface
   K_Z_SPEED_UM_S,        // normal Z speed

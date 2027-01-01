@@ -28,9 +28,11 @@ The defaults are safe guesses, not measurements. The printer refuses to print un
 
 | What | Where | Default | How |
 |---|---|---|---|
-| Z steps per mm | head: `CONFIG usteps_per_mm` | 400 | 3200 / the screw's mm per turn: 400 for an 8 mm lead, 3200 for Tr8x1. Too low only makes moves too short; too high crashes. Check with a ruler: `MOVE` |
+| Z steps per mm | head: `CONFIG usteps_per_mm` | 3200 | Right for the Tr8x1 screw with equal pulleys on its belt; otherwise times the pulley ratio. **A head that ran the self-check may still have 400 stored: set it.** Check with a ruler: `MOVE` |
 | Probe height | head: `CONFIG probe_offset_um` | 3000 | LED aperture to paper at the moment the probe clicks |
 | Z search limit | head: `CONFIG z_travel_um` | 25000 | The head keeps old values: one that ran the self-check may still have 60000 |
+| Print gap | `z_gap_um` | 800 | Aperture to paper. Print single pixels at a few gaps and measure them: the width change per mm of gap decides how exact Z must be |
+| Lowest Z | head: `CONFIG z_min_um` | 300 | Above the lowest paper found. An older head may have 500 stored |
 | X steps per mm | `steps_per_mm_x` | 1600 | 3200 / mm per turn (Tr8x2) |
 | Y steps per mm | `steps_per_mm_y` | 320 | V1's value |
 | LED positions | `led_x_mm`, `led_y_mm` | 0,8,16,24 / 0,2,4,6 | As they sit on the machine, X then Y, any zero point |

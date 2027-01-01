@@ -115,7 +115,7 @@ static void checkPaper() {
     int c = (int)lround(px), r = (int)lround(py);
     CHECK(!f.moved, "flash %d moved", i);
     CHECK(fabs(px - c) < .02 && fabs(py - r) < .02 && c >= 0 && c < W && r >= 0 && r < H, "flash %d at pixel %.2f, %.2f", i, px, py);
-    CHECK(fabs(f.gap - 2) < .1, "flash %d gap %.3f mm", i, f.gap);
+    CHECK(fabs(f.gap - conf.gapUm / 1000) < .1, "flash %d gap %.3f mm", i, f.gap);
     if (c >= 0 && c < W && r >= 0 && r < H) got[r][c] += f.us / 1e6;
   }
   double worst = 0;
@@ -129,7 +129,7 @@ static void checkPaper() {
 static void checkSafe(const char *what) {                   // true after every job, however it ended
   CHECK(world->lit == 0, "%s: LEDs on", what);
   CHECK(!(relaysOn & conf.vacuum), "%s: vacuum left on", what);
-  CHECK(world->minGap > 1.0, "%s: LEDs came within %.2f mm of the paper", what, (double)world->minGap);
+  CHECK(world->minGap > .6, "%s: LEDs came within %.2f mm of the paper", what, (double)world->minGap);
 }
 static void slowExposure() { for (int i = 0; i < 16; i++) table.s[i] = i * .4f; }          // up to 6 s, 1.5 s per LED
 

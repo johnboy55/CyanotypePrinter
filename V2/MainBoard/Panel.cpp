@@ -27,7 +27,7 @@ static uint32_t seenFinished = 0, lastDraw = 0;
 static const char *const HOME_ITEMS[] = {"Print a picture", "Exposure table", "Move the head", "Machine", "Settings", "Information"};
 static const char *const MACHINE_ITEMS[] = {"Home", "Park (load paper)", "Head up", "Vacuum on/off", "Clear head faults", "Head self-check", "Measure travel"};
 struct Edit { const char *key, *label; float step; };
-static const Edit EDITS[] = {{"z_gap_um", "LED gap um", 100}, {"passes", "Passes", 0}, {"bed_map", "Map paper", 1},
+static const Edit EDITS[] = {{"z_gap_um", "LED gap um", 50}, {"passes", "Passes", 0}, {"bed_map", "Map paper", 1},
                              {"invert_image", "Invert", 1}, {"bidirectional", "Both ways", 1}, {"offset_x_mm", "Offset X mm", 1},
                              {"offset_y_mm", "Offset Y mm", 1}, {"settle_ms", "Settle ms", 5}, {"max_speed_x_mm", "Speed X", 1},
                              {"max_speed_y_mm", "Speed Y", 1}, {"park_y_mm", "Park Y mm", 5}};

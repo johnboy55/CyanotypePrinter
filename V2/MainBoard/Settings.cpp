@@ -44,7 +44,7 @@ const Key KEYS[] = {
   {"microsteps", INT, AT(microsteps), 1, 256, "1, 2, 4 ... 256; change steps_per_mm with it"},
   {"motor_current_a", FLOAT, AT(motorA), 0.1, 1.0, "RMS"},
   {"motor_hold_pct", FLOAT, AT(holdPct), 0, 100, ""},
-  {"z_gap_um", FLOAT, AT(gapUm), 500, 20000, "aperture to paper while printing"},
+  {"z_gap_um", FLOAT, AT(gapUm), 300, 20000, "aperture to paper while printing"},
   {"bed_map", BOOL, AT(bedMap), 0, 1, "1 = probe 3 x 3 points before each print"},
   {"probe_dx_mm", FLOAT, AT(probeDx), -200, 200, "probe pin position, measured like led_x_mm"},
   {"probe_dy_mm", FLOAT, AT(probeDy), -200, 200, ""},

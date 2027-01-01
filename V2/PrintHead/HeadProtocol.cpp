@@ -21,6 +21,7 @@ static HeadStateId state = HS_IDLE;
 static bool busy = false;                     // a blocking job is running
 static volatile bool abortFlag = false;
 static bool homedFlag = false;
+static int32_t lowestUm = 0;                  // lowest surface found since HOME (the reference itself is 0)
 static long zeroSteps = 0, topSteps = 0;      // step positions of z = 0 and of the Z-max switch
 static uint32_t faultBits = 0;
 static uint32_t lastRx = 0, lastHeartbeat = 0, lastTelemetry = 0;
@@ -41,7 +42,7 @@ static const char *KEY_NAMES[K_KEY_COUNT] = {
   "", "usteps_per_mm", "probe_offset_um", "z_gap_um", "z_min_um", "probe_safe_um", "z_travel_um",
   "z_speed_um_s", "probe_speed_um_s", "therm_trip_c", "therm_clear_c", "max_exposure_ms"};
 static const int32_t KEY_DEFAULTS[K_KEY_COUNT] = {
-  0, 400, 3000, 2000, 500, 8000, 25000, 5000, 1000, 70, 60, 10000};
+  0, 3200, 3000, 800, 300, 8000, 25000, 5000, 1000, 70, 60, 10000};
 
 // ---------------- command log ----------------
 static const int LOGN = 40;
@@ -270,7 +271,9 @@ static Status moveSteps(long steps, int32_t speedUmS) {
 
 static Status moveToUm(int32_t target) {
   if (!homedFlag) return ST_NOT_HOMED;
-  if (target < cfg.v[K_Z_MIN_UM]) return ST_Z_LIMIT;
+  // Measured from the lowest paper found: with a gap under 1 mm, a fixed limit above the reference would refuse every
+  // spot where the paper lies a little lower. Keeping clear of the high spots is the main board's job: it has the map.
+  if (target < lowestUm + cfg.v[K_Z_MIN_UM]) return ST_Z_LIMIT;
   long targetSteps = zeroSteps + umToSteps(target);
   if (targetSteps > topSteps - umToSteps(500)) return ST_Z_LIMIT;   // keep 0.5 mm off the Z-max switch
   if (probe->deployed()) probe->command(CrTouch::STOW, 300);
@@ -330,6 +333,7 @@ static Status doHome(int32_t &surfaceBelowTopUm) {
   if (s) return s;
   zeroSteps = trig - umToSteps(cfg.v[K_PROBE_OFFSET_UM]);   // aperture is probe_offset above the surface here
   homedFlag = true;
+  lowestUm = 0;
   surfaceBelowTopUm = (int32_t)lroundf((topSteps - zeroSteps) / stepsPerUm());
   probe->command(CrTouch::STOW, 300);
   return moveToUm(cfg.v[K_PROBE_SAFE_UM]);
@@ -344,6 +348,7 @@ static Status doProbe(int32_t &heightUm, int32_t &spreadUm) {
   s = touch(trig, spread);
   if (s) return s;
   heightUm = (int32_t)lroundf((trig - zeroSteps) / stepsPerUm()) - cfg.v[K_PROBE_OFFSET_UM];
+  if (heightUm < lowestUm) lowestUm = heightUm;
   spreadUm = (int32_t)lroundf(spread / stepsPerUm());
   probe->command(CrTouch::STOW, 300);
   return moveToUm(cfg.v[K_PROBE_SAFE_UM]);

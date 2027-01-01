@@ -24,7 +24,7 @@ struct Settings {
   float motorA = 0.8f;             // RMS per phase
   float holdPct = 40;
   // head
-  float gapUm = 2000;              // aperture to paper while printing
+  float gapUm = 800;               // aperture to paper while printing
   bool bedMap = true;              // probe 3 x 3 points before each print
   float probeDx = 0, probeDy = 0;  // probe pin relative to the head's zero point (the one led_x_mm is measured from)
   int ledMa[LED_COUNT] = {0, 0, 0, 0};   // 0 = leave the head's own stored value

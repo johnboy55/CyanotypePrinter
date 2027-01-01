@@ -10,7 +10,7 @@ TwoWire Wire;
 LogTee con;
 static int pin[64];
 static std::atomic<double> zMm{9};                     // aperture above the machine's own zero
-static const double TOP_MM = 14, PROBE_MM = 3.0, STEPS = 400;
+static const double TOP_MM = 14, PROBE_MM = 3.0, STEPS = 3200;
 static std::atomic<int64_t> onSince[4];
 
 // LED k to the paper under it; the LEDs sit at 0,0  8,2  16,4  24,6 mm

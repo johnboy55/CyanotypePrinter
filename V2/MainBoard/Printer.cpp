@@ -13,7 +13,7 @@ using motion::Y;
 namespace printer {
 
 static const float BACKLASH_MM = 0.5f;           // approach the first stop of a line from this far before it
-static const int32_t Z_STEP_UM = 20;             // leave Z alone for height changes smaller than this
+static const int32_t Z_STEP_UM = 5;              // leave Z alone for height changes smaller than this
 static const int32_t MAX_BED_SPREAD_UM = 2000;   // a surface less flat than this is a mistake, not a sheet of paper
 static const int COOL_MARGIN_C = 6, COOL_BACK_C = 14;     // pause this far below the head's cut-off, go on this far below
 static const uint32_t IDLE_OFF_MS = 5 * 60000;   // motors off after this long without a job

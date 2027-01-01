@@ -138,7 +138,8 @@ static std::string prepare(const std::string &file, const Settings &s, Print &p)
   std::string e = store::loadImage(file, p.pic);
   if (e.size()) return e;
   p.lut = store::lut();
-  p.cfgOffX = s.offsetX; p.cfgOffY = s.offsetY;
+  // Every line is approached from the same side, also the one nearest the switches: keep room for that.
+  p.cfgOffX = max(s.offsetX, BACKLASH_MM); p.cfgOffY = max(s.offsetY, BACKLASH_MM);
   Image img;
   img.w = p.pic.w; img.h = p.pic.h; img.px = p.pic.px;
   if (!p.plan.begin(img, p.lut, s.plan, &e)) return e;
@@ -184,10 +185,11 @@ static std::string probeBed(Print &p) {
   if (e.size() || !cfg.bedMap) return e;
   p.map.x0 = x0 + cfg.probeDx; p.map.x1 = x1 + cfg.probeDx;
   p.map.y0 = y0 + cfg.probeDy; p.map.y1 = y1 + cfg.probeDy;
-  for (int j = 0; j < BedMap::N; j++)
-    for (int n = 0; n < BedMap::N; n++) {
-      int i = j & 1 ? BedMap::N - 1 - n : n;
-      doing("measuring the paper, point " + std::string(String(j * BedMap::N + n + 1).c_str()) + " of 9");
+  p.map.size(cfg.mapSpacing);
+  for (int j = 0; j < p.map.ny; j++)
+    for (int n = 0; n < p.map.nx; n++) {
+      int i = j & 1 ? p.map.nx - 1 - n : n;
+      doing("measuring the paper, point " + std::to_string(j * p.map.nx + n + 1) + " of " + std::to_string(p.map.nx * p.map.ny));
       e = goXY(p.map.pointX(i) - cfg.probeDx, p.map.pointY(j) - cfg.probeDy);
       if (e.empty()) e = headDo("Z_PROBE", MSG_Z_PROBE, 60000);
       ZResult z;

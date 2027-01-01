@@ -123,22 +123,27 @@ void PrintPlan::line(int line, std::vector<Stop> &out) const {
 }
 
 // ---------------- bed map ----------------
+void BedMap::size(float spacingMm) {
+  auto points = [&](float mm) { return std::min(std::max((int)ceilf(mm / spacingMm - 0.001f) + 1, 3), MAX); };
+  nx = points(x1 - x0); ny = points(y1 - y0);
+}
+
 int32_t BedMap::at(float x, float y) const {
   if (!valid) return 0;
-  auto cell = [](float v, float a, float b, int &i) {
-    float t = b > a ? (v - a) / (b - a) * (N - 1) : 0;
-    t = std::min(std::max(t, 0.0f), (float)(N - 1));
-    i = std::min((int)t, N - 2);
+  auto cell = [](float v, float a, float b, int n, int &i) {
+    float t = b > a ? (v - a) / (b - a) * (n - 1) : 0;
+    t = std::min(std::max(t, 0.0f), (float)(n - 1));
+    i = std::min((int)t, n - 2);
     return t - i;
   };
   int i, j;
-  float tx = cell(x, x0, x1, i), ty = cell(y, y0, y1, j);
+  float tx = cell(x, x0, x1, nx, i), ty = cell(y, y0, y1, ny, j);
   float v = (1 - tx) * (1 - ty) * um[i][j] + tx * (1 - ty) * um[i + 1][j] + (1 - tx) * ty * um[i][j + 1] + tx * ty * um[i + 1][j + 1];
   return (int32_t)lroundf(v);
 }
 
 int32_t BedMap::spread() const {
   int32_t lo = um[0][0], hi = um[0][0];
-  for (auto &c : um) for (int32_t v : c) { lo = std::min(lo, v); hi = std::max(hi, v); }
+  for (int i = 0; i < nx; i++) for (int j = 0; j < ny; j++) { lo = std::min(lo, um[i][j]); hi = std::max(hi, um[i][j]); }
   return hi - lo;
 }

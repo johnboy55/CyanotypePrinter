@@ -34,6 +34,7 @@ static bool answering = false;                // the next reply belongs to a req
 static Config cfg;
 static const int32_t Z_ACCEL_UM_S2 = 100000;    // 0.1 m/s2: 5 mm/s is reached (and lost) in 0.13 mm
 static const int32_t SEEK_MAX_UM_S = 6000;      // no faster towards a switch or the paper: 0.2 mm to slow down in
+static const int32_t Z_TAKEUP_UM = 100;         // play in the Z screw and belt that is taken up before a height counts
 static const int32_t PROBE_MARGIN_UM = 3000;    // once homed, how far below the reference a surface may be
 static uint16_t currentMa[LED_CHANNELS] = {1000, 1000, 1000, 1000};
 static struct { bool valid; int32_t zUm; uint32_t us[LED_CHANNELS]; } loaded = {false, 0, {0, 0, 0, 0}};
@@ -42,7 +43,7 @@ static const char *KEY_NAMES[K_KEY_COUNT] = {
   "", "usteps_per_mm", "probe_offset_um", "z_gap_um", "z_min_um", "probe_safe_um", "z_travel_um",
   "z_speed_um_s", "probe_speed_um_s", "therm_trip_c", "therm_clear_c", "max_exposure_ms"};
 static const int32_t KEY_DEFAULTS[K_KEY_COUNT] = {
-  0, 3200, 3000, 800, 300, 8000, 25000, 5000, 1000, 70, 60, 10000};
+  0, 3200, 3000, 500, 300, 8000, 25000, 5000, 1000, 70, 60, 10000};
 
 // ---------------- command log ----------------
 static const int LOGN = 40;
@@ -277,6 +278,12 @@ static Status moveToUm(int32_t target) {
   long targetSteps = zeroSteps + umToSteps(target);
   if (targetSteps > topSteps - umToSteps(500)) return ST_Z_LIMIT;   // keep 0.5 mm off the Z-max switch
   if (probe->deployed()) probe->command(CrTouch::STOW, 300);
+  // Always arrive going up: the nut then rests on the same side of its thread, and the same height gives the same gap
+  // whether the head came from above or below. Going down overshoots a little first.
+  if (targetSteps < z->position) {
+    Status s = moveSteps(targetSteps - umToSteps(Z_TAKEUP_UM) - z->position, cfg.v[K_Z_SPEED_UM_S]);
+    if (s) return s;
+  }
   return moveSteps(targetSteps - z->position, cfg.v[K_Z_SPEED_UM_S]);
 }
 

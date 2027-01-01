@@ -8,6 +8,10 @@
 struct Pipe { std::atomic<uint32_t> in{0}, out{0}; uint8_t d[1 << 16]; };
 struct Flash { double x, y, gap; int led; uint32_t us; bool moved; };
 
+// Play in the screws: a part that is pushed the other way stands still for this long first. The firmware has to hide it.
+constexpr double PLAY_XY = 0.10, PLAY_Z = 0.06;         // mm
+inline double follow(double part, double motor, double play) { return part > motor ? motor : part < motor - play ? motor - play : part; }
+
 struct World {
   Pipe toHead, toMain;
   std::atomic<int> cable{1}, noisePerMillion{0}, headOk{0}, estop{0}, over{0}, rebootHead{0};

@@ -38,7 +38,7 @@ void SimOut::operator=(uint32_t bits) {
   static const int S[3] = {pins::X_STEP, pins::YL_STEP, pins::YR_STEP}, D[3] = {pins::X_DIR, pins::YL_DIR, pins::YR_DIR};
   if (!set || pinv[pins::DRV_EN]) return;
   for (int i = 0; i < 3; i++) if (bits & (1u << S[i])) motor[i] += pinv[D[i]] ? 1 : -1;
-  world->x = mm(0); world->y = mm(1);
+  world->x = follow(world->x, mm(0), PLAY_XY); world->y = follow(world->y, mm(1), PLAY_XY);
 }
 void pinMode(int, int) {}
 void digitalWrite(int p, int v) { pinv[p] = v; }
@@ -109,15 +109,23 @@ static void checkPaper() {
   std::string why;
   CHECK(plan.begin(img, table, conf.plan, &why), "%s", why.c_str());
   int n = world->flashes;
+  double lo[4] = {9, 9, 9, 9}, hi[4] = {}, x0 = 9, x1 = -9, y0 = 9, y1 = -9;
   for (int i = 0; i < n; i++) {
     const Flash &f = world->flash[i];
-    double px = (f.x - conf.offsetX + plan.minX() + conf.plan.ledX[f.led]) / 2, py = (f.y - conf.offsetY + plan.minY() + conf.plan.ledY[f.led]) / 2;
+    double px = (f.x + PLAY_XY - conf.offsetX + plan.minX() + conf.plan.ledX[f.led]) / 2, py = (f.y + PLAY_XY - conf.offsetY + plan.minY() + conf.plan.ledY[f.led]) / 2;
     int c = (int)lround(px), r = (int)lround(py);
     CHECK(!f.moved, "flash %d moved", i);
     CHECK(fabs(px - c) < .02 && fabs(py - r) < .02 && c >= 0 && c < W && r >= 0 && r < H, "flash %d at pixel %.2f, %.2f", i, px, py);
-    CHECK(fabs(f.gap - conf.gapUm / 1000) < .1, "flash %d gap %.3f mm", i, f.gap);
+    CHECK(fabs(f.gap + PLAY_Z - conf.gapUm / 1000) < .1, "flash %d gap %.3f mm", i, f.gap);
     if (c >= 0 && c < W && r >= 0 && r < H) got[r][c] += f.us / 1e6;
+    lo[f.led] = min(lo[f.led], f.gap); hi[f.led] = max(hi[f.led], f.gap);
+    x0 = min(x0, px - c); x1 = max(x1, px - c); y0 = min(y0, py - r); y1 = max(y1, py - r);
   }
+  double dz = 0;                                            // every square the same size and in step, in spite of the play
+  for (int k = 0; k < 4; k++) dz = max(dz, hi[k] - lo[k]);
+  if (conf.bedMap) CHECK(dz < .02, "gap varies by %.3f mm", dz);
+  CHECK((x1 - x0) * 2 < .01 && (y1 - y0) * 2 < .01, "squares shift by %.3f, %.3f mm", (x1 - x0) * 2, (y1 - y0) * 2);
+  printf("  gap varies by %.3f mm, position by %.3f x %.3f mm, with %.2f mm play in X and Y and %.2f in Z\n", dz, (x1 - x0) * 2, (y1 - y0) * 2, PLAY_XY, PLAY_Z);
   double worst = 0;
   for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
     double want = picture[r * W + c] == 255 ? 0 : table.at(255 - picture[r * W + c]);
@@ -129,9 +137,9 @@ static void checkPaper() {
 static void checkSafe(const char *what) {                   // true after every job, however it ended
   CHECK(world->lit == 0, "%s: LEDs on", what);
   CHECK(!(relaysOn & conf.vacuum), "%s: vacuum left on", what);
-  CHECK(world->minGap > .6, "%s: LEDs came within %.2f mm of the paper", what, (double)world->minGap);
+  CHECK(world->minGap > .25, "%s: LEDs came within %.2f mm of the paper", what, (double)world->minGap);
 }
-static void slowExposure() { for (int i = 0; i < 16; i++) table.s[i] = i * .4f; }          // up to 6 s, 1.5 s per LED
+static void slowExposure() { for (int i = 0; i < 16; i++) table.s[i] = i * .4f; }          // up to 6 s
 
 static void scenario(const std::string &s) {
   std::string e;
@@ -144,6 +152,7 @@ static void scenario(const std::string &s) {
     if (s == "noise") { head::State h = head::state(); printf("  %u repeats, %u bad frames\n", h.repeats, h.bad); CHECK(h.repeats > 0, "no noise?"); }
   } else if (s == "cancel" || s == "cut" || s == "estop-lit" || s == "reboot") {
     slowExposure();
+    if (s == "reboot") for (float &v : table.s) v /= 4;     // the simulated head notices a restart only between exposures
     conf.bedMap = false;
     CHECK(startPrint(), "refused");
     CHECK(until([] { return world->lit != 0; }, 25000), "never lit: %s", printer::status().error.c_str());
@@ -153,7 +162,7 @@ static void scenario(const std::string &s) {
     if (s == "cancel") printer::cancel();
     if (s == "cut") world->cable = 0;
     if (s == "estop-lit") world->estop = 1;
-    if (s == "reboot") world->rebootHead = 1;               // (the simulated one only notices between jobs)
+    if (s == "reboot") world->rebootHead = 1;
     CHECK(until([] { return world->lit == 0; }, 3000), "LEDs stayed on");
     int off = (int)((world->darkAt - t) / 1000), limit = s == "cut" ? 320 : s == "reboot" ? 2000 : 60;
     printf("  LEDs off after %d ms\n", off);

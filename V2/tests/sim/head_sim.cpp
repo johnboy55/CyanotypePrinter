@@ -9,7 +9,7 @@ extern const bool IS_HEAD; const bool IS_HEAD = true;
 TwoWire Wire;
 LogTee con;
 static int pin[64];
-static std::atomic<double> zMm{9};                     // aperture above the machine's own zero
+static std::atomic<double> zMotor{9}, zMm{9};          // aperture above the machine's own zero: by the motor, and really
 static const double TOP_MM = 14, PROBE_MM = 3.0, STEPS = 3200;
 static std::atomic<int64_t> onSince[4];
 
@@ -37,7 +37,8 @@ void digitalWrite(int p, int v) {
   bool rise = v && !pin[p];
   pin[p] = v;
   if (p == pins::Z_STEP && rise && !pin[pins::Z_EN]) {
-    zMm = zMm + (pin[pins::Z_DIR] ? 1 : -1) / STEPS;
+    zMotor = zMotor + (pin[pins::Z_DIR] ? 1 : -1) / STEPS;
+    zMm = follow(zMm, zMotor, PLAY_Z);
     if (gap() < world->minGap) world->minGap = gap();
   }
   if (p == pins::HEAD_OK) world->headOk = v;

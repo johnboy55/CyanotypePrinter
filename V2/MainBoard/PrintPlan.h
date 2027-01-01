@@ -32,9 +32,9 @@ bool parseLut(const std::string &text, Lut &out, std::string *why);
 
 struct PlanSettings {
   float pitchMm = 2.0f;
-  int passes = 4;                                 // each pixel gets its dose in this many parts, from different LEDs
+  int passes = 1;                                 // each pixel gets its dose in this many parts, from different LEDs
   bool invert = true;                             // true: black in the picture = most exposure
-  bool bidirectional = true;                      // false: every line runs in the same direction (hides X backlash)
+  bool bidirectional = false;                     // false: every line runs in the same direction (hides X backlash)
   float ledX[LED_COUNT] = {0, 8, 16, 24};
   float ledY[LED_COUNT] = {0, 2, 4, 6};
   float ledTrim[LED_COUNT] = {1, 1, 1, 1};        // exposure time multiplier per LED
@@ -75,14 +75,17 @@ private:
   uint32_t maxUs_ = 0;
 };
 
-// 3 x 3 map of surface heights, in um relative to the head's reference, bilinear in between.
+// Map of surface heights, in um relative to the head's reference, bilinear in between. The number of points follows
+// the size of the print: a fixed 3 x 3 would leave 400 mm between points on an 800 mm print.
 struct BedMap {
-  static constexpr int N = 3;
+  static constexpr int MAX = 9;
+  int nx = 3, ny = 3;                             // points in X and Y, 3 to MAX
   bool valid = false;
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;           // paper area covered, mm
-  int32_t um[N][N] = {};                          // [column][row]
-  float pointX(int i) const { return x0 + (x1 - x0) * i / (N - 1); }
-  float pointY(int j) const { return y0 + (y1 - y0) * j / (N - 1); }
+  int32_t um[MAX][MAX] = {};                        // [column][row]
+  void size(float spacingMm);                     // sets nx, ny for the area so that points are at most this far apart
+  float pointX(int i) const { return x0 + (x1 - x0) * i / (nx - 1); }
+  float pointY(int j) const { return y0 + (y1 - y0) * j / (ny - 1); }
   int32_t at(float x, float y) const;             // clamped to the edge outside the area
   int32_t spread() const;                         // highest minus lowest
 };

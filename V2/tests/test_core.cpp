@@ -153,14 +153,14 @@ static void testPlan() {
   PlanSettings v1; for (int k = 0; k < 4; k++) { v1.ledX[k] = 7.0f * k; v1.ledY[k] = -2.0f * k; }   // V1 head: spacing is 3.5 pixels
   checkPrint(img, lut, v1);
   PlanSettings s; PrintPlan p;
-  CHECK(p.begin(img, lut, s, &why) && p.lines() == 9 + 3);
-  NEAR(p.minX(), -24, 1e-4); NEAR(p.maxX(), 24, 1e-4); NEAR(p.minY(), -6, 1e-4); NEAR(p.maxY(), 16, 1e-4);
-  CHECK(p.maxUs() == 375000);
+  CHECK(p.begin(img, lut, s, &why) && p.lines() == 3);
+  NEAR(p.minX(), -24, 1e-4); NEAR(p.maxX(), 24, 1e-4); NEAR(p.minY(), -6, 1e-4); NEAR(p.maxY(), 10, 1e-4);
+  CHECK(p.maxUs() == 1500000);
   std::vector<Stop> st; size_t stops = 0, fires = 0;
   std::vector<uint8_t> black(40 * 40, 0); Image solid{40, 40, black.data()};
   p.begin(solid, lut, s, &why);
   for (int l = 0; l < p.lines(); l++) { p.line(l, st); stops += st.size(); for (auto &x : st) for (uint32_t u : x.us) fires += u > 0; }
-  CHECK(fires == 40 * 40 * 4); CHECK(stops <= 43 * 52);                    // all four LEDs share stops
+  CHECK(fires == 40 * 40); CHECK(stops <= 11 * 52);                        // one pass: every pixel once, all four LEDs share stops
   std::vector<uint8_t> white(40 * 40, 255); Image blank{40, 40, white.data()};
   p.begin(blank, fog, s, &why); for (int l = 0; l < p.lines(); l++) { p.line(l, st); CHECK(st.empty()); }
   s.passes = 3; CHECK(!p.begin(img, lut, s, &why));
@@ -172,6 +172,12 @@ static void testPlan() {
   for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) m.um[i][j] = (int)(10 * m.pointX(i) + 4 * m.pointY(j));
   for (float x = 0; x <= 100; x += 12.5f) for (float y = 0; y <= 50; y += 12.5f) NEAR(m.at(x, y), 10 * x + 4 * y, 1.01);
   CHECK(m.at(-50, -50) == m.at(0, 0) && m.at(500, 500) == m.at(100, 50) && m.spread() == 1200);
+  BedMap g; g.valid = true; g.x0 = 10; g.x1 = 810; g.y1 = 200; g.size(150);     // 800 mm wide: more points, never fewer than 3
+  CHECK(g.nx == 7 && g.ny == 3);
+  for (int i = 0; i < g.nx; i++) for (int j = 0; j < g.ny; j++) g.um[i][j] = (int)(g.pointX(i) - 2 * g.pointY(j));
+  for (float x = 10; x <= 810; x += 50) for (float y = 0; y <= 200; y += 25) NEAR(g.at(x, y), x - 2 * y, 1.01);
+  CHECK(g.spread() == 1200);
+  g.size(20); CHECK(g.nx == 9 && g.ny == 9); g.y1 = g.x1 = 10; g.size(150); CHECK(g.nx == 3 && g.ny == 3);
 }
 
 // ---------------- pictures ----------------
@@ -193,6 +199,20 @@ static void testBmp() {
   }
   closedir(d);
   CHECK(n >= 10);
+
+  // The LED match picture is only worth something if each block really is printed by one LED.
+  Mem m{slurp("../testprints/led_match.bmp")}; BmpInfo i; std::string why;
+  CHECK(bmpOpen(rd, &m, m.s.size(), i, &why) && i.w == 52 && i.h == 36);
+  std::vector<uint8_t> px(i.w * i.h), row(i.stride);
+  CHECK(bmpDecode(rd, &m, i, px.data(), row.data(), &why));
+  Lut lut; parseLut("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15", lut, &why);
+  PlanSettings s; PrintPlan p; Image img{i.w, i.h, px.data()};
+  CHECK(p.begin(img, lut, s, &why));
+  bool right = true; std::set<int> seen;
+  for (auto &h : play(p, s).px) if (h.first.first < 40) { int k = h.first.first / 10; seen.insert(k); right &= h.second.size() == 1 && h.second[0].first == k; }
+  CHECK(right && seen.size() == 4);
+  Mem q{slurp("../testprints/squares.bmp")};
+  CHECK(bmpOpen(rd, &q, q.s.size(), i, &why) && i.w == 40);
 }
 
 // ---------------- settings ----------------
@@ -208,7 +228,7 @@ static void testSettings() {
   CHECK(setSetting(s, "led_x_mm", "24, 16,8 ,0", &why) && s.plan.ledX[0] == 24 && s.plan.ledX[3] == 0);
   CHECK(setSetting(s, "wifi_pass", "a#b;c=d e", &why) && s.wifiPass == "a#b;c=d e");
   CHECK(setSetting(s, "travel_x_mm", "312.5", &why));
-  CHECK(!setSetting(s, "passes", "3", &why) && s.plan.passes == 4);
+  CHECK(!setSetting(s, "passes", "3", &why) && s.plan.passes == 1);
   CHECK(!setSetting(s, "microsteps", "12", &why) && !setSetting(s, "led_x_mm", "1,2,3", &why) && !setSetting(s, "led_x_mm", "1,2,3,4,5", &why));
   CHECK(!setSetting(s, "motor_current_a", "1.5", &why) && !setSetting(s, "z_gap_um", "", &why) && !setSetting(s, "z_gap_um", "nan", &why) && !setSetting(s, "nope", "1", &why));
   CHECK(!setSetting(s, "led_current_ma", "1001,0,0,0", &why) && setSetting(s, "led_current_ma", "1000,990,0,870", &why));

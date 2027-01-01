@@ -7,6 +7,7 @@ New firmware for the V2 electronics. V1 (Mega, Nano, CNC shield) is untouched in
 | `MainBoard/` | Main board, ESP32-S3: X/Y motion, SD card, panel, web page, runs the print |
 | `PrintHead/` | Printhead board, ESP32-S3: LEDs, Z, CR Touch. This is the HeadSelfCheck bench firmware carried over; its commands still work |
 | `tests/` | `run.sh` checks the calculations, `sim/run.sh` runs both boards' real code against each other on a PC |
+| `testprints/` | Two pictures that show LED matching, square size and seams |
 | `LESSONS.md` | What V1 taught, and where each lesson is handled |
 
 **State: it compiles for both boards and passes the PC tests. The main board firmware has never run on a main board, and
@@ -31,13 +32,34 @@ The defaults are safe guesses, not measurements. The printer refuses to print un
 | Z steps per mm | head: `CONFIG usteps_per_mm` | 3200 | Right for the Tr8x1 screw with equal pulleys on its belt; otherwise times the pulley ratio. **A head that ran the self-check may still have 400 stored: set it.** Check with a ruler: `MOVE` |
 | Probe height | head: `CONFIG probe_offset_um` | 3000 | LED aperture to paper at the moment the probe clicks |
 | Z search limit | head: `CONFIG z_travel_um` | 25000 | The head keeps old values: one that ran the self-check may still have 60000 |
-| Print gap | `z_gap_um` | 800 | Aperture to paper. Print single pixels at a few gaps and measure them: the width change per mm of gap decides how exact Z must be |
+| Print gap | `z_gap_um` | 500 | Aperture to paper. Print `squares.bmp` at a few gaps and measure: see below |
 | Lowest Z | head: `CONFIG z_min_um` | 300 | Above the lowest paper found. An older head may have 500 stored |
 | X steps per mm | `steps_per_mm_x` | 1600 | 3200 / mm per turn (Tr8x2) |
 | Y steps per mm | `steps_per_mm_y` | 320 | V1's value |
 | LED positions | `led_x_mm`, `led_y_mm` | 0,8,16,24 / 0,2,4,6 | As they sit on the machine, X then Y, any zero point |
 | Probe position | `probe_dx_mm`, `probe_dy_mm` | 0, 0 | From that same zero point |
 | X/Y travel | `travel_x_mm`, `travel_y_mm` | 0 = refuse | Panel: Machine, Measure travel |
+
+## Print quality
+
+The priorities, in order: LEDs that match, so that one pass is enough; an even 2 mm square; a square whose size never
+changes; prints up to 800 x 800 mm. What the firmware does for them:
+
+- **One pass** (`passes` 1). Each pixel gets all its light from one LED, so the LEDs have to match. `passes` 4 averages
+  them out instead, at four times the number of moves.
+- **Same size everywhere.** All lines are printed in the same direction (`bidirectional` 0), Y only moves forward, and Z
+  always arrives going up, so play in the screws shifts every square by the same amount and never changes the gap.
+- **Large prints.** Paper height is measured at most `map_spacing_mm` (150) apart, up to 9 x 9 points.
+
+**Matching the LEDs.** Print `led_match.bmp` (copy `testprints/*.bmp` to `/prints`) with a table that leaves the middle
+gray well short of full density. The four columns are LED 1 to 4 on their own, and the patch on the right is all four
+together. Scan it. If a column is too light, raise that LED's `led_trim`; too dark, lower it. Repeat until the stripes in
+the patch are gone. Trim is finer than current: one current step is about 4 mA. Do it again after changing an LED, the
+aperture or the LED height.
+
+**Square size.** Print `squares.bmp` at gaps of 0.4, 0.5 and 0.6 mm. A square should be 2.0 mm, and a touching pair
+should show neither a light nor a dark line. By geometry the square is aperture x (h + gap) / h, with h the LED to
+aperture distance: for 2.0 mm at a 0.5 mm gap that is a 1.85 mm aperture at h = 6, 1.88 at 8, 1.90 at 10.
 
 ## First power-up of the main board
 

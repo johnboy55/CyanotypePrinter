@@ -34,6 +34,14 @@ and what V2 does about it. "Tested" means a PC test covers it, not that it ran o
 | The head could go off the end of the axis | Far-end switches, a measured travel, and a check that the print fits before anything moves | yes |
 | (July scaffold) a pressed home switch also blocked moving away from it | Only moves towards the switch look at it | yes |
 
+## Uneven squares
+
+| V1 | V2 | Tested |
+|---|---|---|
+| Neighbouring lines ran in opposite directions, so play in the screw moved every other line | One print direction by default, and every line is approached from the same side | yes, with 0.1 mm play |
+| The gap depended on whether the head had come from above or below | Z always arrives going up | yes, with 0.06 mm play |
+| LEDs were uneven, so a pixel needed several passes | One pass, a trim per LED, and a test picture that shows each LED by itself. Matching by light sensor is not done yet | picture only |
+
 ## Z
 
 | V1 | V2 | Tested |

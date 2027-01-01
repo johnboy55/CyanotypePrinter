@@ -1,0 +1,68 @@
+# V2 firmware
+
+New firmware for the V2 electronics. V1 (Mega, Nano, CNC shield) is untouched in the other folders.
+
+| Folder | What it is |
+|---|---|
+| `MainBoard/` | Main board, ESP32-S3: X/Y motion, SD card, panel, web page, runs the print |
+| `PrintHead/` | Printhead board, ESP32-S3: LEDs, Z, CR Touch. This is the HeadSelfCheck bench firmware carried over; its commands still work |
+| `tests/` | `run.sh` checks the calculations, `sim/run.sh` runs both boards' real code against each other on a PC |
+| `LESSONS.md` | What V1 taught, and where each lesson is handled |
+
+**State: it compiles for both boards and passes the PC tests. The main board firmware has never run on a main board, and
+the head changes have not been on the real head yet.** Treat the first power-up as a test.
+
+## Build
+
+Arduino IDE, ESP32 core **3.3.8**, library **U8g2**. Open `MainBoard/MainBoard.ino` or `PrintHead/PrintHead.ino`. Board
+*ESP32S3 Dev Module* with USB CDC On Boot *Enabled*, Flash Size *8MB*, Partition Scheme *8M with spiffs*, PSRAM *QSPI PSRAM*.
+
+    arduino-cli compile -b esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled V2/MainBoard
+
+Both boards must run the same link version. If they do not, the main board says so and refuses to print. The
+self-check firmware that is on the head now is an older version, so flash the head as well.
+
+## Measure these first
+
+The defaults are safe guesses, not measurements. The printer refuses to print until X and Y travel are known.
+
+| What | Where | Default | How |
+|---|---|---|---|
+| Z steps per mm | head: `CONFIG usteps_per_mm` | 400 | 3200 / the screw's mm per turn: 400 for an 8 mm lead, 3200 for Tr8x1. Too low only makes moves too short; too high crashes. Check with a ruler: `MOVE` |
+| Probe height | head: `CONFIG probe_offset_um` | 3000 | LED aperture to paper at the moment the probe clicks |
+| Z search limit | head: `CONFIG z_travel_um` | 25000 | The head keeps old values: one that ran the self-check may still have 60000 |
+| X steps per mm | `steps_per_mm_x` | 1600 | 3200 / mm per turn (Tr8x2) |
+| Y steps per mm | `steps_per_mm_y` | 320 | V1's value |
+| LED positions | `led_x_mm`, `led_y_mm` | 0,8,16,24 / 0,2,4,6 | As they sit on the machine, X then Y, any zero point |
+| Probe position | `probe_dx_mm`, `probe_dy_mm` | 0, 0 | From that same zero point |
+| X/Y travel | `travel_x_mm`, `travel_y_mm` | 0 = refuse | Panel: Machine, Measure travel |
+
+## First power-up of the main board
+
+Motors unplugged and no paper until the step that says otherwise. Use the USB serial monitor; `help` lists the commands.
+
+1. No 24 V yet. `check` should find both expanders, the display, the SD card and PSRAM. Drivers fail without 24 V: correct.
+2. Press every button, every switch and the emergency stop, and look at `check`. Unplugged switches must show as *pressed*.
+3. Plug in the head. `check` should pass *printhead*; `status` should show no bad frames.
+4. 24 V on. `check` should pass *motor drivers*. `drivers` shows their registers.
+5. Plug in X only, carriage in the middle. `home`, with a hand on the emergency stop. Wrong way: `set invert_x 1`.
+   It stops only at the home switch, so stop it yourself if it runs away from it.
+6. Plug in YL and YR. Both must drive the gantry the same way **before** it is attached: try them with the gantry
+   loose, and use `invert_yl` / `invert_yr`. They are homed one by one, which squares the gantry.
+7. `measure`, then check `jog x 100` against a ruler.
+8. Head: `HOME` and `PROBE` on its own console with something soft under it, then `zprobe` from the main board.
+9. Print a small picture with the LED supply off. Then with it on.
+
+## Using it
+
+The SD card is the V1 card: `/prints` (.bmp, 8 or 24 bit), `/calibrations` (16 exposure times in seconds),
+`/config/uv.cfg`. A V1 `uv.cfg` is kept as `uv_v1.cfg` and a new one is written; its LED spacing, LED scales and offsets
+describe the old head and are not taken over. **The old exposure tables load, but the LEDs are new: make new ones.**
+
+The web page is at http://cyanotype.local (set `wifi_ssid` and `wifi_pass`), or on the printer's own network
+*CyanoPrinter*, password `cyanotype`. Anyone on the network can use it unless `web_password` is set (user name
+`printer`). It can offer a print and stop one. Starting takes ENTER on the panel, so somebody has looked at the bed.
+
+## Not done yet
+
+Updates over Wi-Fi, the pixel editor, PNG files, automatic LED calibration with the light sensor, exposing while moving.

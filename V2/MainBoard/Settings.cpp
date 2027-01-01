@@ -155,23 +155,30 @@ void parseSettings(const std::string &text, Settings &s, SettingsReport &rep) {
   }
 }
 
-std::string formatSettings(const Settings &cs, bool hideSecrets) {
-  Settings &s = const_cast<Settings &>(cs);
+static std::string valueText(const Key &k, Settings &s, bool hide) {
+  void *at = k.at(s);
+  std::string o;
+  switch (k.kind) {
+    case FLOAT: return num(*(float *)at, 4);
+    case INT: return num(*(int *)at, 0);
+    case BOOL: return *(bool *)at ? "1" : "0";
+    case FLOAT4: for (int i = 0; i < 4; i++) o += (i ? "," : "") + num(((float *)at)[i], 4); return o;
+    case INT4: for (int i = 0; i < 4; i++) o += (i ? "," : "") + num(((int *)at)[i], 0); return o;
+    case SECRET: if (hide && !((std::string *)at)->empty()) return "********"; return *(std::string *)at;
+    default: return *(std::string *)at;
+  }
+}
+
+std::string getSetting(const Settings &s, const std::string &key) {
+  const Key *k = find(key);
+  return k ? valueText(*k, const_cast<Settings &>(s), true) : "";
+}
+
+std::string formatSettings(const Settings &s, bool hideSecrets) {
   std::string o = "# UV printer settings, V2. key=value; lines starting with # or ; are comments.\n";
   for (const Key &k : KEYS) {
-    void *at = k.at(s);
     if (*k.note) o += std::string("# ") + k.note + "\n";
-    o += std::string(k.name) + "=";
-    switch (k.kind) {
-      case FLOAT: o += num(*(float *)at, 4); break;
-      case INT: o += num(*(int *)at, 0); break;
-      case BOOL: o += *(bool *)at ? "1" : "0"; break;
-      case FLOAT4: for (int i = 0; i < 4; i++) o += (i ? "," : "") + num(((float *)at)[i], 4); break;
-      case INT4: for (int i = 0; i < 4; i++) o += (i ? "," : "") + num(((int *)at)[i], 0); break;
-      case TEXT: o += *(std::string *)at; break;
-      case SECRET: o += hideSecrets && !((std::string *)at)->empty() ? "********" : *(std::string *)at; break;
-    }
-    o += "\n";
+    o += std::string(k.name) + "=" + valueText(k, const_cast<Settings &>(s), hideSecrets) + "\n";
   }
   return o;
 }

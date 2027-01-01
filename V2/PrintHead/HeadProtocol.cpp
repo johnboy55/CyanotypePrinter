@@ -32,6 +32,7 @@ static bool answering = false;                // the next reply belongs to a req
 
 static Config cfg;
 static const int32_t Z_ACCEL_UM_S2 = 100000;    // 0.1 m/s2: 5 mm/s is reached (and lost) in 0.13 mm
+static const int32_t SEEK_MAX_UM_S = 6000;      // no faster towards a switch or the paper: 0.2 mm to slow down in
 static const int32_t PROBE_MARGIN_UM = 3000;    // once homed, how far below the reference a surface may be
 static uint16_t currentMa[LED_CHANNELS] = {1000, 1000, 1000, 1000};
 static struct { bool valid; int32_t zUm; uint32_t us[LED_CHANNELS]; } loaded = {false, 0, {0, 0, 0, 0}};
@@ -243,6 +244,7 @@ static bool stopPred(void *ctx) {           // called before every step
 // One ramped move. Going up it always stops at Z-max. Returns true if the switch or probe ended it, and then
 // trigger holds the exact position of that moment (the axis slows down over a fraction of a mm beyond it).
 static bool seek(long steps, int32_t speedUmS, StopOn what, long &trigger) {
+  if (what == STOP_PROBE || !homedFlag) speedUmS = min(speedUmS, SEEK_MAX_UM_S);
   return z->seek(steps, umsToSteps(speedUmS), umToSteps(Z_ACCEL_UM_S2), stopPred, &what, trigger);
 }
 
@@ -314,9 +316,9 @@ static Status doHome(int32_t &surfaceBelowTopUm) {
   if (!topHit()) seek(umToSteps(cfg.v[K_Z_TRAVEL_UM]), cfg.v[K_Z_SPEED_UM_S], STOP_TOP, at);
   if (abortFlag) return ST_ABORTED;
   if (!topHit()) return ST_ZMAX_NOT_FOUND;
-  s = moveSteps(-umToSteps(1000), cfg.v[K_Z_SPEED_UM_S]);
+  s = moveSteps(-umToSteps(1500), cfg.v[K_Z_SPEED_UM_S]);
   if (s) return s;
-  if (topHit()) return ST_ZMAX_NOT_FOUND;     // still open 1 mm lower: unplugged or broken, not pressed
+  if (topHit()) return ST_ZMAX_NOT_FOUND;     // still open 1.5 mm lower: unplugged or broken, not pressed
   bool found = seek(umToSteps(2000), cfg.v[K_PROBE_SPEED_UM_S], STOP_TOP, at);
   if (abortFlag) return ST_ABORTED;
   if (!found) return ST_ZMAX_NOT_FOUND;

@@ -45,4 +45,5 @@ struct SettingsReport {
 void parseSettings(const std::string &text, Settings &s, SettingsReport &rep);
 // Sets one key; false with *why if the key or value is no good.
 bool setSetting(Settings &s, const std::string &key, const std::string &value, std::string *why);
+std::string getSetting(const Settings &s, const std::string &key);      // as text; passwords come back as stars
 std::string formatSettings(const Settings &s, bool hideSecrets = false);

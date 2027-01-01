@@ -1,3 +1,5 @@
+> The firmware for the V2 electronics (ESP32-S3 main board and printhead) is in [V2](V2/README.md). Everything below describes V1.
+
 ## I. System Architecture
 
 The system operates across three distinct tiers, separating the user interface, the motion control, and the real-time hardware execution.

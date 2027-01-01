@@ -40,7 +40,7 @@ public:
       ramp_++;
       if (c16_ <= minC16_) { c16_ = minC16_; cruise_ = true; }
     }
-    left_--;
+    left_ = left_ - 1;
     return (uint32_t)(c16_ >> 16);
   }
 
@@ -50,6 +50,7 @@ public:
     stopping_ = true;
   }
   STEP_IRAM void kill() { left_ = 0; }
+  STEP_IRAM void limit(uint32_t n) { if (left_ > n) left_ = n; }     // at most n more steps
   uint32_t left() const { return left_; }
 
 private:

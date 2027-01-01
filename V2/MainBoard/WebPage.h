@@ -17,7 +17,7 @@ progress{width:100%;height:1rem}textarea{width:100%;height:18rem;box-sizing:bord
 <section><h2>Exposure tables</h2><ul id="luts"></ul></section>
 <section><h2>Add a file</h2><p>A .bmp picture (8 or 24 bit, one pixel per dot) or a .txt exposure table (16 values in seconds).</p>
 <input type="file" id="file" accept=".bmp,.txt"> <button id="send">Upload</button></section>
-<section><h2>Settings</h2><textarea id="cfg" spellcheck="false" aria-label="Settings"></textarea><button id="save">Save settings</button> <span>Wi-Fi changes need a restart.</span></section>
+<section><h2>Settings</h2><textarea id="cfg" spellcheck="false" aria-label="Settings"></textarea><button id="save">Save settings</button> <span>Wi-Fi changes need a restart.</span><p><a href="/light.csv">Last LED measurement</a> (table of light at each point of each square)</p></section>
 <p id="msg" role="status"></p><script>
 const $=i=>document.getElementById(i);let lut='',was;
 const say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'bad':''};

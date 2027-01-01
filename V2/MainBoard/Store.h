@@ -30,6 +30,7 @@ bool goodName(const std::string &name, const char *ext);               // plain 
 struct Picture { int w = 0, h = 0; uint8_t *px = nullptr; };
 std::string loadImage(const std::string &name, Picture &out);          // into PSRAM; free with freeImage
 void freeImage(Picture &p);
+bool writeText(const char *path, const std::string &text);
 fs::FS &fs();
 
 }  // namespace store

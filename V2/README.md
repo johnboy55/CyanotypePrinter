@@ -51,7 +51,28 @@ changes; prints up to 800 x 800 mm. What the firmware does for them:
   always arrives going up, so play in the screws shifts every square by the same amount and never changes the gap.
 - **Large prints.** Paper height is measured at most `map_spacing_mm` (150) apart, up to 9 x 9 points.
 
-**Matching the LEDs.** Print `led_match.bmp` (copy `testprints/*.bmp` to `/prints`) with a table that leaves the middle
+**Matching the LEDs with the light sensor.** An AS7331 UV sensor (SparkFun breakout, I2C 0x74) sits in the bed under a
+0.3 mm pinhole. The firmware moves each LED's square across the pinhole in 0.25 mm steps, which gives all the light in
+the square, its size, where it sits, and how even it is.
+
+1. Wire the board's 3.3V, GND, SDA and SCL to the main board's I2C bus. `check` should say *light sensor found*.
+2. Measure where the pinhole is and set `sensor_x_mm` and `sensor_y_mm`: the X and Y at which the head's zero point (the
+   one `led_x_mm` is measured from) is over it. 2 mm off is fine, it is found and corrected. Every LED and the probe must be
+   able to get there, so it needs about 31 mm from the home side in X and 13 in Y with the LEDs at their present places.
+3. `sensor_probe_dx_mm` (8) is where the probe touches the plate, beside the pinhole.
+4. No paper over it, room light low and steady. `light` measures all four and changes nothing. `lightmatch`, or Machine,
+   *Match the LEDs* on the panel, measures them twice and sets `led_trim`. It changes nothing if the two rounds disagree by more
+   than 1.5 %. It takes a few minutes.
+
+The USB console shows a line for each LED; the whole map is `/light.csv` on the card and on the web page. Above 90 % for the
+darkest spot is good. A square that *leans* (brighter to one side) has its LED beside its aperture. `light 0.8` measures
+at a 0.8 mm gap, which shows how much the size depends on Z.
+
+The first matching stores the weakest LED's dose as `light_ref`, and later ones match to that, so a print keeps its
+exposure as the LEDs age. Set `light_ref 0` after changing the sensor, the diffuser, the LEDs, the aperture or the gap.
+The sensor compares LEDs of the same type only: with another type, make a new exposure table.
+
+**Matching by eye**, or to check the sensor. Print `led_match.bmp` (copy `testprints/*.bmp` to `/prints`) with a table that leaves the middle
 gray well short of full density. The four columns are LED 1 to 4 on their own, and the patch on the right is all four
 together. Scan it. If a column is too light, raise that LED's `led_trim`; too dark, lower it. Repeat until the stripes in
 the patch are gone. Trim is finer than current: one current step is about 4 mA. Do it again after changing an LED, the
@@ -89,4 +110,4 @@ The web page is at http://cyanotype.local (set `wifi_ssid` and `wifi_pass`), or 
 
 ## Not done yet
 
-Updates over Wi-Fi, the pixel editor, PNG files, automatic LED calibration with the light sensor, exposing while moving.
+Updates over Wi-Fi, the pixel editor, PNG files, exposing while moving.

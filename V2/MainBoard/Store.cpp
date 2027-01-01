@@ -30,17 +30,20 @@ static bool readText(const char *path, std::string &out, size_t max = 16384) {
   return f.read((uint8_t *)&out[0], out.size()) == out.size();
 }
 
+bool writeText(const char *path, const std::string &text) {
+  File f = SD_MMC.open(path, FILE_WRITE);
+  bool ok = f && f.write((const uint8_t *)text.data(), text.size()) == text.size();
+  if (f) f.close();
+  return ok;
+}
+
 // Written beside the old file and then swapped, so pulling the plug cannot leave half a file.
 // (V1 appended, and ended up with the same key several times in one file.)
 static bool writeSettings() {
   std::string t = formatSettings(cur);
   SD_MMC.mkdir("/config");
-  File f = SD_MMC.open(CFG_TMP, FILE_WRITE);
-  if (!f) return false;
-  bool ok = f.write((const uint8_t *)t.data(), t.size()) == t.size();
-  f.close();
   std::string back;
-  if (!ok || !readText(CFG_TMP, back) || back != t) return false;
+  if (!writeText(CFG_TMP, t) || !readText(CFG_TMP, back) || back != t) return false;
   if (SD_MMC.exists(CFG) && !SD_MMC.remove(CFG)) return false;
   return SD_MMC.rename(CFG_TMP, CFG);
 }

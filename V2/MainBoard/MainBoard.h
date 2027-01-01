@@ -29,6 +29,7 @@ namespace i2caddr {
 constexpr uint8_t IO = 0x20;                      // MCP23017 on the board: relays, fan, far-end switches, card detect
 constexpr uint8_t PANEL = 0x21;                   // MCP23017 on the front panel: buttons
 constexpr uint8_t OLED = 0x3C;
+constexpr uint8_t LIGHT = 0x74;                   // AS7331 UV sensor in the bed; optional
 }
 
 // Motor driver addresses on the shared wire, set by MS1/MS2 on the board

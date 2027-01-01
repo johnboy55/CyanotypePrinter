@@ -7,6 +7,7 @@
 #include "../../MainBoard/Printer.h"
 #include "../../MainBoard/Store.h"
 #include "../../MainBoard/TmcBus.h"
+#include <Wire.h>
 #include <driver/gptimer.h>
 #include <soc/gpio_struct.h>
 #include <sys/wait.h>
@@ -88,6 +89,55 @@ std::string set(const std::string &k, const std::string &v) { std::string w; set
 std::string loadImage(const std::string &, Picture &p) { p.w = W; p.h = H; p.px = (uint8_t *)malloc(W * H); memcpy(p.px, picture, W * H); return ""; }
 void freeImage(Picture &p) { free(p.px); p.px = nullptr; }
 }
+
+// ---- the light sensor: an AS7331 under a 0.3 mm pinhole, at register level ----
+static const double PIN_X = 40.3, PIN_Y = 25.4;             // where it really is; the settings are told something else
+static const double AMP[4] = {1, .87, 1.12, .95}, OFF_X[4] = {0, .12, -.08, .05}, OFF_Y[4] = {.05, 0, -.1, .07}, LEAN[4] = {.1, 0, -.15, .05};
+static std::atomic<double> brightness{3000};                // uW/cm2 at the sensor
+static std::atomic<bool> covered{false};
+TwoWire Wire;
+static uint8_t osr = 0x42, creg1 = 0xA6, creg2 = 0x40, creg3 = 0x40, reg;
+static int firstFlash; static int64_t started; static uint16_t counts; static bool over;
+static double light(const Flash &f) {                       // at the pinhole, 1 = the middle of an average LED's square
+  double x = PIN_X - (f.x + conf.plan.ledX[f.led] + OFF_X[f.led]), y = PIN_Y - (f.y + conf.plan.ledY[f.led] + OFF_Y[f.led]);
+  auto edge = [&](double d) { return .5 * (1 + tanh((1 - fabs(d)) / (.1 + .2 * f.gap))); };
+  return AMP[f.led] * edge(x) * edge(y) * (1 + LEAN[f.led] * x) * (1 - .1 * (x * x + y * y));
+}
+int TwoWire::endTransmission(bool) {
+  if (addr != i2caddr::LIGHT) return 2;
+  if (tx.empty()) return 0;
+  reg = tx[0];
+  if (tx.size() < 2) return 0;
+  bool config = (osr & 7) == 2;
+  if (reg == 0) { osr = tx[1]; if (osr == 0x83) { firstFlash = world->flashes; started = nowUs(); CHECK(!world->lit, "reading started in a flash"); } }
+  else if (config) (reg == 6 ? creg1 : reg == 7 ? creg2 : creg3) = tx[1];
+  else CHECK(false, "register %d written while measuring", reg);
+  return 0;
+}
+int TwoWire::requestFrom(int, int n) {
+  rx.assign(n, 0); at = 0;
+  if ((osr & 7) == 2) { rx[0] = reg == 2 ? 0x21 : 0; return n; }
+  if (reg == 0) {                                           // status. To save time a reading ends soon after its flash
+    bool seen = world->flashes > firstFlash && !world->lit && nowUs() - world->darkAt > 2000;
+    if (!seen && nowUs() - started < 128000) { rx[1] = 4; return n; }
+    CHECK((creg1 & 15) == 7 && !(creg2 & 8) && (creg3 >> 6) == 1, "wrong mode");
+    static unsigned seed = 7;
+    double gain = 1 << (11 - (creg1 >> 4)), c = 20 * gain / 64;     // stray light
+    over = false;
+    for (int i = firstFlash; i < world->flashes && !covered; i++) {
+      double p = brightness * light(world->flash[i]) * gain;
+      over |= p > 348160;
+      c += p * .376 * world->flash[i].us / 128000;
+    }
+    c *= 1 + .002 * (rand_r(&seed) / (double)RAND_MAX - .5);
+    over |= c > 65535;
+    counts = (uint16_t)min(c, 65535.0);
+    rx[0] = osr; rx[1] = 8 | (over ? 32 : 0);
+  } else if (reg == 2) { rx[0] = counts & 255; rx[1] = counts >> 8; }
+  return n;
+}
+static std::string lightCsv;
+bool store::writeText(const char *, const std::string &t) { lightCsv = t; return true; }
 
 // ---- scenarios ----
 static void waitMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
@@ -233,6 +283,37 @@ static void scenario(const std::string &s) {
     conf.offsetX = 5; memset(picture, 255, sizeof picture);
     e = runJob(printer::PRINT); CHECK(e.find("blank") != std::string::npos, "%s", e.c_str());
     CHECK(!motion::enabled() && !relaysOn && !world->flashes, "something happened");
+  } else if (s == "match" || s == "dim") {                  // the LEDs differ, and the pinhole is not where the settings say
+    conf.sensorX = PIN_X + 1.3; conf.sensorY = PIN_Y - .9; conf.accelX = conf.accelY = 4000; conf.settleMs = 2;
+    if (s == "dim") brightness = 40;
+    std::string trim0 = getSetting(conf, "led_trim");
+    e = runJob(s == "dim" ? printer::LIGHT_SCAN : printer::LIGHT_MATCH, 130000);
+    CHECK(e.empty(), "%s", e.c_str());
+    printf("  %s\n", printer::status().note.c_str());
+    CHECK(lightCsv.size() > 4 * 169 * 10, "no map");
+    if (s == "match") {
+      for (int k = 0; k < 4; k++) { double t = conf.plan.ledTrim[k] * AMP[k] / AMP[1]; CHECK(fabs(t - 1) < .01, "LED %d: trim %.4f leaves it %.1f %% off", k + 1, conf.plan.ledTrim[k], (t - 1) * 100); }
+      CHECK(fabs(conf.sensorX - PIN_X - PLAY_XY - .02) < .06 && fabs(conf.sensorY - PIN_Y - PLAY_XY) < .06, "pinhole found at %.2f %.2f", conf.sensorX, conf.sensorY);
+    } else CHECK(getSetting(conf, "led_trim") == trim0 && printer::status().note.find("differ by") != std::string::npos, "a scan changed something");
+    checkSafe(s.c_str());
+  } else if (s == "nolight") {                              // refusals, and a sheet of paper left on the pinhole
+    CHECK(runJob(printer::LIGHT_MATCH).find("sensor_x_mm") != std::string::npos, "no position, yet it ran");
+    conf.sensorX = 20; conf.sensorY = PIN_Y;
+    CHECK(runJob(printer::LIGHT_MATCH).find("cannot bring every LED") != std::string::npos, "out of reach, yet it ran");
+    CHECK(!world->flashes && !motion::enabled(), "something happened");
+    conf.sensorX = PIN_X; covered = true;
+    e = runJob(printer::LIGHT_MATCH, 40000);
+    CHECK(e.find("is the pinhole covered") != std::string::npos, "%s", e.c_str());
+    covered = false;
+    printer::Job j; j.type = printer::LIGHT_MATCH;
+    CHECK(printer::submit(j).empty(), "refused");
+    int n = world->flashes;
+    CHECK(until([&] { return world->flashes > n + 5; }, 30000), "never lit");
+    printer::cancel();
+    CHECK(until(idle, 15000), "hung");
+    CHECK(printer::status().error.find("cancelled") != std::string::npos, "%s", printer::status().error.c_str());
+    CHECK(getSetting(conf, "led_trim") == "1,1,1,1", "trims changed");
+    checkSafe(s.c_str());
   } else { CHECK(false, "unknown scenario"); }
 }
 

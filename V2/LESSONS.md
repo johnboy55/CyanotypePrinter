@@ -40,7 +40,7 @@ and what V2 does about it. "Tested" means a PC test covers it, not that it ran o
 |---|---|---|
 | Neighbouring lines ran in opposite directions, so play in the screw moved every other line | One print direction by default, and every line is approached from the same side | yes, with 0.1 mm play |
 | The gap depended on whether the head had come from above or below | Z always arrives going up | yes, with 0.06 mm play |
-| LEDs were uneven, so a pixel needed several passes | One pass, a trim per LED, and a test picture that shows each LED by itself. Matching by light sensor is not done yet | picture only |
+| LEDs were uneven, so a pixel needed several passes | One pass, a trim per LED set by measuring each square over a light sensor in the bed, and a test picture that shows each LED by itself. `LightScan.h` | match, dim |
 
 ## Z
 

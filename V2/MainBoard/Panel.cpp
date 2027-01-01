@@ -25,7 +25,7 @@ static float jogMm = 10;
 static uint32_t seenFinished = 0, lastDraw = 0;
 
 static const char *const HOME_ITEMS[] = {"Print a picture", "Exposure table", "Move the head", "Machine", "Settings", "Information"};
-static const char *const MACHINE_ITEMS[] = {"Home", "Park (load paper)", "Head up", "Vacuum on/off", "Clear head faults", "Head self-check", "Measure travel"};
+static const char *const MACHINE_ITEMS[] = {"Home", "Park (load paper)", "Head up", "Vacuum on/off", "Clear head faults", "Head self-check", "Measure travel", "Match the LEDs"};
 struct Edit { const char *key, *label; float step; };
 static const Edit EDITS[] = {{"z_gap_um", "LED gap um", 50}, {"passes", "Passes", 0}, {"bed_map", "Map paper", 1},
                              {"invert_image", "Invert", 1}, {"bidirectional", "Both ways", 1}, {"offset_x_mm", "Offset X mm", 1},
@@ -231,7 +231,8 @@ static void onKey(uint8_t k) {
         }
         case 4: submit(printer::HEAD_CLEAR); break;
         case 5: submit(printer::HEAD_TEST); break;
-        default: submit(printer::MEASURE);
+        case 6: submit(printer::MEASURE); break;
+        default: submit(printer::LIGHT_MATCH);
       }
       break;
     case SETTINGS:

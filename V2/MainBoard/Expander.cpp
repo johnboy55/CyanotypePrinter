@@ -1,4 +1,5 @@
 #include "Expander.h"
+#include "I2cRead.h"
 #include "MainBoard.h"
 #include "Motion.h"
 #include <Wire.h>
@@ -21,10 +22,9 @@ static bool write2(uint8_t addr, uint8_t reg, uint8_t a, uint8_t b) {
   return Wire.endTransmission() == 0;
 }
 static bool read2(uint8_t addr, uint8_t reg, uint8_t &a, uint8_t &b) {
-  Wire.beginTransmission(addr);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0 || Wire.requestFrom((int)addr, 2) != 2) return false;
-  a = Wire.read(); b = Wire.read();
+  uint8_t d[2];
+  if (!i2cRead(addr, reg, d, 2)) return false;
+  a = d[0]; b = d[1];
   return true;
 }
 

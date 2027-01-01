@@ -8,12 +8,12 @@
 
 namespace printer {
 
-enum JobType : uint8_t { PRINT, HOME, JOG, PARK, MEASURE, HEAD_UP, HEAD_TEST, HEAD_CLEAR, BED_PROBE };
+enum JobType : uint8_t { PRINT, HOME, JOG, PARK, MEASURE, HEAD_UP, HEAD_TEST, HEAD_CLEAR, BED_PROBE, LIGHT_SCAN, LIGHT_MATCH };
 struct Job {
   JobType type = HOME;
   std::string file;              // PRINT
   uint8_t axis = 0;              // JOG: motion::X or Y
-  float mm = 0;                  // JOG: relative
+  float mm = 0;                  // JOG: relative. LIGHT_SCAN: gap to measure at, 0 = the printing gap
 };
 
 struct Status {

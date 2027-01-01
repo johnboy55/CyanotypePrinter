@@ -7,7 +7,8 @@
   TmcBus.cpp      motor driver settings and health              HeadClient.cpp  link to the printhead
   Expander.cpp    relays, far-end switches, buttons             Store.cpp     SD card and settings
   Panel.cpp       OLED menus, buzzer, light                     Web.cpp       web page
-  PrintPlan, Settings, Bmp, StepProfile, HeadLink: plain C++, tested on a PC by V2/tests/run.sh
+  LightSensor.cpp UV sensor in the bed
+  PrintPlan, Settings, Bmp, LightScan, StepProfile, HeadLink: plain C++, tested on a PC by V2/tests/run.sh
 
   Core 1 runs everything that matters for a print; Wi-Fi and the web page stay on core 0.
   See V2/README.md for the first power-up, and V2/LESSONS.md for what V1 taught.
@@ -15,6 +16,7 @@
 #include <Wire.h>
 #include "Expander.h"
 #include "HeadClient.h"
+#include "LightSensor.h"
 #include "MainBoard.h"
 #include "Motion.h"
 #include "Panel.h"
@@ -52,6 +54,7 @@ static void selfCheck() {
   std::string p = head::problem();
   check(p.empty(), "printhead", p);
   check(store::lutName().size(), "exposure table", store::lutName());
+  Serial.printf("  light sensor (0x74): %s\n", light::present() ? "found" : "none");
   std::string w = store::warnings();
   if (w.size()) Serial.printf("  settings:\n%s", w.c_str());
   Serial.printf("%d pass, %d fail\n", good, bad);
@@ -78,6 +81,8 @@ static void help() {
       "jog x|y <mm>            move that far\n"
       "measure                 find the far-end switches and store the travel\n"
       "zprobe                  find the surface here twice and show the difference\n"
+      "light [gap mm]          measure every LED over the light sensor in the bed, change nothing\n"
+      "lightmatch              the same twice, then set led_trim so that all four give the same dose\n"
       "headtest | headclear    the head's dark self-check; clear its faults\n"
       "relay <1-8> <0|1>\n"
       "files | tables          what is on the card\n"
@@ -111,6 +116,8 @@ static void command(String line) {
   else if (w == "headup") submit(printer::HEAD_UP);
   else if (w == "measure") submit(printer::MEASURE);
   else if (w == "zprobe") submit(printer::BED_PROBE);
+  else if (w == "light") submit(printer::LIGHT_SCAN, 0, a.toFloat());
+  else if (w == "lightmatch") submit(printer::LIGHT_MATCH);
   else if (w == "headtest") submit(printer::HEAD_TEST);
   else if (w == "headclear") submit(printer::HEAD_CLEAR);
   else if (w == "jog" && a.length() > 2) submit(printer::JOG, tolower(a[0]) == 'y' ? motion::Y : motion::X, a.substring(2).toFloat());

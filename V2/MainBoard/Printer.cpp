@@ -1,6 +1,8 @@
 #include "Printer.h"
 #include "Expander.h"
 #include "HeadClient.h"
+#include "LightScan.h"
+#include "LightSensor.h"
 #include "MainBoard.h"
 #include "Motion.h"
 #include "Store.h"
@@ -267,6 +269,33 @@ static std::string printLines(Print &p, int32_t tripC) {
   return "";
 }
 
+static std::string headCurrents() {
+  std::string e;
+  for (int k = 0; k < LEDS && e.empty(); k++)
+    if (cfg.ledMa[k]) { SetCurrent c; c.ch = k; c.mA = cfg.ledMa[k]; if (c.mA != head::state().tele.mA[k]) { Buf b; c.put(b); e = headDo("LED current", MSG_SET_CURRENT, b, 2000); } }
+  return e;
+}
+
+// The end of every job that lights LEDs. what = the word for a job that went well.
+static std::string finish(std::string e, const char *what) {
+  // All of this happens whatever the outcome. V1 left the LEDs on when a print was cancelled mid-exposure.
+  motion::watchHead(false);
+  bool tried = cancelFlag;
+  cancelFlag = false;
+  bool dark = e.empty() || head::abort();
+  if (!dark) e += ". The head did not confirm that its LEDs are off: look, and switch off the LED supply if in doubt";
+  useHead = false;
+  doing(e.size() ? (tried ? "cancelling" : "stopping") : "finishing");
+  if (!motion::estop() && head::state().online) {
+    head::newSession();
+    std::string up = headDo("Z_PARK", MSG_Z_PARK, 60000);
+    if (up.empty() && motion::homed(X) && motion::homed(Y)) up = goXY(0, min(cfg.parkY, cfg.travelY));
+    if (up.size()) e += (e.empty() ? std::string(what) + ", but parking failed: " : ". Parking failed too: ") + up;
+  }
+  expander::relays(expander::relayState() & (uint8_t)~cfg.vacuum);
+  return e;
+}
+
 static std::string runPrint(const std::string &file) {
   Print p;
   useHead = true;
@@ -280,8 +309,7 @@ static std::string runPrint(const std::string &file) {
   if (e.empty()) e = headConfig(K_THERM_TRIP_C, tripC);
   if (e.empty() && p.plan.maxUs() > (uint64_t)maxMs * 1000)
     e = "exposure of " + std::string(String(p.plan.maxUs() / 1e6f, 1).c_str()) + " s per LED is over the head's limit: more passes, or raise max_exposure_ms";
-  for (int k = 0; k < LEDS && e.empty(); k++)
-    if (cfg.ledMa[k]) { SetCurrent c; c.ch = k; c.mA = cfg.ledMa[k]; if (c.mA != head::state().tele.mA[k]) { Buf b; c.put(b); e = headDo("LED current", MSG_SET_CURRENT, b, 2000); } }
+  if (e.empty()) e = headCurrents();
   if (e.size()) return e;                                  // nothing has moved or switched on so far
 
   motion::watchHead(true);
@@ -296,28 +324,216 @@ static std::string runPrint(const std::string &file) {
   if (e.empty()) e = probeBed(p);
   if (e.empty()) e = printLines(p, tripC);
 
-  // From here on everything happens whatever the outcome. V1 left the LEDs on when a print was cancelled mid-exposure.
-  motion::watchHead(false);
-  bool tried = cancelFlag;
-  cancelFlag = false;
-  bool dark = e.empty() || head::abort();
-  if (!dark) e += ". The head did not confirm that its LEDs are off: look, and switch off the LED supply if in doubt";
-  useHead = false;
-  doing(e.size() ? (tried ? "cancelling" : "stopping") : "finishing");
-  if (!motion::estop() && head::state().online) {
-    head::newSession();
-    std::string up = headDo("Z_PARK", MSG_Z_PARK, 60000);
-    if (up.empty() && motion::homed(X) && motion::homed(Y)) up = goXY(0, min(cfg.parkY, cfg.travelY));
-    if (up.size()) e += (e.empty() ? "printed, but parking failed: " : ". Parking failed too: ") + up;
+  return finish(e, "printed");
+}
+
+// ---------------- measuring the LEDs over the light sensor in the bed ----------------
+// The pinhole is moved through an LED's square point by point. At each point the sensor collects light for a fixed time
+// and the LED is flashed inside that time, so what it reports is the dose of one flash, whatever the link's delays.
+static const char *const LIGHT_MAP = "/light.csv";
+static const uint32_t FLASH_US = 25000;          // short: the LEDs must not warm up while they are measured
+static const int FIND_MM = 4;                    // look for the square this far around where it should be
+static const float REPEAT_LIMIT = 0.015f;        // two rounds must agree this well before anything is changed
+
+struct LightJob {
+  int gain = 1;
+  float cx = 0, cy = 0;                          // where the squares really are, compared with the settings
+  float trim[LEDS] = {1, 1, 1, 1};
+  float dark = 0;
+  int brightest = 0;
+  // carriage position that puts point (px, py) of LED k's square over the pinhole
+  float x(int k, float px) const { return cfg.sensorX - cfg.plan.ledX[k] - cx - px; }
+  float y(int k, float py) const { return cfg.sensorY - cfg.plan.ledY[k] - cy - py; }
+};
+
+static std::string lightRead(LightJob &q, int k, float &v) {      // k < 0: no flash
+  for (int tries = 0; tries < 3; tries++) {
+    if (!light::start()) return "the light sensor stopped answering";
+    uint32_t t0 = millis();
+    float was = 1;                                         // the flash as it was, compared with what was asked for
+    if (k >= 0) {
+      CalFire c;
+      c.ch = k; c.us = (uint32_t)lroundf(FLASH_US * q.trim[k]);
+      Buf b; c.put(b);
+      std::string e = headDo("CAL_FIRE", MSG_CAL_FIRE, b, 2000);
+      CalDone d;
+      if (e.empty() && (!head::reply(d) || d.ch != k)) e = "head CAL_FIRE: bad reply";
+      if (e.empty() && labs((long)d.us - (long)c.us) > 2000) e = "LED " + std::to_string(k + 1) + " was on for the wrong time";
+      if (e.size()) return e;
+      was = (float)d.us / c.us;
+    }
+    bool inTime = millis() - t0 < light::READ_MS * 9 / 10, ok = true;     // else the flash may have outlasted the reading
+    while (!light::finished(ok)) {
+      if (const char *w = trouble()) return w;
+      if (millis() - t0 > light::READ_MS * 2) ok = false;
+      if (!ok) break;
+      vTaskDelay(1);
+    }
+    if (!ok) return "the light sensor stopped answering";
+    if (!inTime) continue;
+    std::string e = light::value(v);
+    q.brightest = max(q.brightest, light::raw());
+    if (k >= 0) v = (v - q.dark) / was; else q.dark = v;
+    return e;
   }
-  expander::relays(expander::relayState() & (uint8_t)~cfg.vacuum);
-  return e;
+  return "the printhead answers too slowly to measure its LEDs";
+}
+
+// Rough search, for a pinhole position that was only measured with a ruler.
+static std::string lightFind(LightJob &q, int k) {
+  const int N = 2 * FIND_MM + 1;
+  float v[N][N], top = 0, sx = 0, sy = 0, sum = 0;
+  doing("looking for LED " + std::to_string(k + 1));
+  q.brightest = 0;
+  std::string e = lightRead(q, -1, v[0][0]);
+  for (int j = N - 1; j >= 0; j--)
+    for (int i = N - 1; i >= 0; i--) {
+      if (e.empty()) e = goXY(q.x(k, i - FIND_MM), q.y(k, j - FIND_MM));
+      if (e.empty()) e = pause((uint32_t)cfg.settleMs);
+      if (e.empty()) e = lightRead(q, k, v[i][j]);
+      if (e.size()) return e;
+      top = max(top, v[i][j]);
+    }
+  if (q.brightest < 30 || top * q.gain < 20) return "no light from LED " + std::to_string(k + 1) + " at the sensor: is the pinhole covered, and are sensor_x_mm and sensor_y_mm right?";
+  for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) if (v[i][j] > top / 5) { sum += v[i][j]; sx += v[i][j] * (i - FIND_MM); sy += v[i][j] * (j - FIND_MM); }
+  q.cx += sx / sum; q.cy += sy / sum;
+  return "";
+}
+
+static std::string lightMap(LightJob &q, int k, LightMap &m) {
+  for (int j = LightMap::N - 1; j >= 0; j--) {             // every point is approached from the same side, like in a print
+    std::string e = goXY(q.x(k, m.at(LightMap::N - 1)) - BACKLASH_MM, q.y(k, m.at(j)));
+    float v;
+    if (e.empty()) e = lightRead(q, -1, v);
+    for (int i = LightMap::N - 1; i >= 0 && e.empty(); i--) {
+      e = goXY(q.x(k, m.at(i)), q.y(k, m.at(j)));
+      if (e.empty()) e = pause((uint32_t)cfg.settleMs);
+      if (e.empty()) e = lightRead(q, k, m.v[i][j]);
+    }
+    if (e.size()) return e;
+  }
+  return "";
+}
+
+// One LED, measured and judged. offX and offY come back relative to the settings.
+static std::string lightLed(LightJob &q, int k, int round, int rounds, LightMap &m, LightSquare &s) {
+  doing("LED " + std::to_string(k + 1) + (rounds > 1 ? ", round " + std::to_string(round + 1) + " of " + std::to_string(rounds) : ""));
+  std::string e = lightMap(q, k, m);
+  if (e.size()) return e;
+  e = analyse(m, cfg.plan.pitchMm, s);
+  if (e.size()) return "LED " + std::to_string(k + 1) + ": " + e;
+  s.offX += q.cx; s.offY += q.cy;
+  Serial.printf("  LED %d: dose %.1f, square %.2f x %.2f mm, off by %+.2f %+.2f mm, darkest spot %.0f %%, leans %+.0f %+.0f %%/mm\n", k + 1, s.dose, s.width, s.height,
+                s.offX, s.offY, s.darkest * 100, s.leanX * 100, s.leanY * 100);
+  return "";
+}
+
+static std::string measureLight(bool match, float gapMm, std::string &note) {
+  const int rounds = match ? 2 : 1;
+  LightJob q;
+  useHead = true;
+  head::newSession();
+  doing("checking");
+  if (const char *w = trouble()) return w;
+  if (cfg.sensorX <= 0 || cfg.sensorY <= 0) return "set sensor_x_mm and sensor_y_mm first: where the light sensor's pinhole is";
+  if (cfg.travelX <= 0 || cfg.travelY <= 0) return "travel not measured yet: run Measure travel";
+  float probeX = cfg.sensorX + cfg.sensorProbeDx - cfg.probeDx, probeY = cfg.sensorY - cfg.probeDy, edge = FIND_MM + 2.5f;
+  float x0 = probeX, x1 = probeX, y0 = probeY, y1 = probeY;
+  for (int k = 0; k < LEDS; k++) {
+    x0 = min(x0, q.x(k, edge)); x1 = max(x1, q.x(k, -edge)); y0 = min(y0, q.y(k, edge)); y1 = max(y1, q.y(k, -edge));
+    if (!match) q.trim[k] = cfg.plan.ledTrim[k];
+  }
+  if (x0 < 0 || y0 < 0 || x1 > cfg.travelX || y1 > cfg.travelY) return "the head cannot bring every LED and the probe over the light sensor there";
+  std::string e = light::begin(1);
+  if (e.empty()) e = headCurrents();
+  if (e.size()) return e;                                  // nothing has moved or switched on so far
+
+  motion::watchHead(true);
+  e = driversOn();
+  if (e.empty()) e = headUp();
+  if (e.empty()) e = homeXY();
+  doing("finding the sensor's height");
+  if (e.empty()) e = goXY(probeX, probeY);
+  if (e.empty()) e = headDo("Z_HOME", MSG_Z_HOME, 90000);
+  if (e.empty()) e = goXY(q.x(0, FIND_MM) - BACKLASH_MM, q.y(0, FIND_MM) - BACKLASH_MM);
+  Buf z; z.i32((int32_t)lroundf(gapMm > 0 ? gapMm * 1000 : cfg.gapUm));
+  if (e.empty()) e = headDo("Z_MOVE", MSG_Z_MOVE, z, 30000);
+  for (q.gain = 64; e.empty(); q.gain /= 8) {              // unknown brightness: start sensitive
+    e = light::begin(q.gain);
+    if (e.empty()) e = lightFind(q, 0);
+    if (e != light::OVERDRIVEN || q.gain == 1) break;
+    e.clear();
+  }
+
+  // All LEDs with one sensitivity, because the steps between the sensor's ranges are not exact. Its converter is full
+  // when a flash collects 131072 x (flash / reading) counts: aim for well under half, other LEDs may be brighter.
+  LightMap map[LEDS];
+  LightSquare sq[rounds][LEDS];
+  const float full = 131072.0f * FLASH_US / 1000 / light::READ_MS;
+  if (e.empty()) {
+    float one = (float)q.brightest / q.gain;
+    q.gain = 1;
+    while (q.gain < 2048 && one * q.gain * 2 < full * 0.4f) q.gain *= 2;
+  }
+  while (e.empty()) {
+    e = light::begin(q.gain);
+    Serial.printf("  sensor gain %d\n", q.gain);
+    for (int r = 0; r < rounds && e.empty(); r++)          // there and back: a slow drift then hits every LED alike
+      for (int n = 0; n < LEDS && e.empty(); n++) { int k = r & 1 ? LEDS - 1 - n : n; e = lightLed(q, k, r, rounds, map[k], sq[r][k]); }
+    if (e != light::OVERDRIVEN || q.gain == 1) break;
+    e.clear();
+    q.gain /= 2;
+  }
+  e = finish(e, "measured");
+  if (e.size()) return e;
+
+  std::string csv = "led,x_mm,y_mm,light\n";
+  for (int k = 0; k < LEDS; k++) for (int i = 0; i < LightMap::N; i++) for (int j = 0; j < LightMap::N; j++) {
+    char b[48];
+    snprintf(b, sizeof b, "%d,%.2f,%.2f,%.2f\n", k + 1, LightMap::at(i), LightMap::at(j), map[k].v[i][j]);
+    csv += b;
+  }
+  std::string noCard = store::writeText(LIGHT_MAP, csv) ? "" : " (map not saved: SD card)";
+  float dose[LEDS], lo = 1e30f, hi = 0, midX = 0, midY = 0, dark = 1;
+  for (int k = 0; k < LEDS; k++) {
+    dose[k] = 0;
+    for (int r = 0; r < rounds; r++) { dose[k] += sq[r][k].dose / rounds; midX += sq[r][k].offX / rounds / LEDS; midY += sq[r][k].offY / rounds / LEDS; }
+    lo = min(lo, dose[k]); hi = max(hi, dose[k]); dark = min(dark, sq[0][k].darkest);
+  }
+  for (int k = 0; k < LEDS; k++)
+    Serial.printf("  LED %d sits %+.2f %+.2f mm from its place among the four\n", k + 1, sq[0][k].offX - midX, sq[0][k].offY - midY);
+  char b[120];
+  if (!match) {
+    snprintf(b, sizeof b, "LEDs differ by %.1f %%, darkest spot in a square %.0f %%", (hi / lo - 1) * 100, dark * 100);
+    note = b + noCard;
+    return "";
+  }
+  float worst = 0, drift = 0;
+  for (int k = 0; k < LEDS; k++) drift += sq[1][k].dose / sq[0][k].dose / LEDS;
+  for (int k = 0; k < LEDS; k++) worst = max(worst, fabsf(sq[1][k].dose / sq[0][k].dose / drift - 1));
+  if (worst > REPEAT_LIMIT) {
+    snprintf(b, sizeof b, "two measurements of the same LED differ by %.1f %%: nothing changed. Look for stray light or a loose sensor", worst * 100);
+    return b;
+  }
+  float ref = cfg.lightRef, t[LEDS];
+  e = matchTrims(dose, LEDS, ref, t);
+  if (e.size()) return e;
+  snprintf(b, sizeof b, "%.4f,%.4f,%.4f,%.4f", t[0], t[1], t[2], t[3]);
+  e = store::set("led_trim", b);
+  if (e.empty()) e = store::set("light_ref", std::to_string(ref));
+  if (e.empty()) e = store::set("sensor_x_mm", std::to_string(cfg.sensorX - midX));
+  if (e.empty()) e = store::set("sensor_y_mm", std::to_string(cfg.sensorY - midY));
+  if (e.size()) return e;
+  snprintf(b, sizeof b, "LEDs matched, times x %.3f %.3f %.3f %.3f. They differed by %.1f %%, repeat %.1f %%", t[0], t[1], t[2], t[3], (hi / lo - 1) * 100, worst * 100);
+  note = b + noCard;
+  return "";
 }
 
 // ---------------- the other jobs ----------------
 static std::string runJob(const Job &j, std::string &note) {
   std::string e;
   if (j.type == PRINT) { e = runPrint(j.file); if (e.empty()) note = j.file + " printed"; return e; }
+  if (j.type == LIGHT_SCAN || j.type == LIGHT_MATCH) return measureLight(j.type == LIGHT_MATCH, j.mm, note);
   if (j.type == HEAD_TEST || j.type == HEAD_CLEAR) {       // must work with a faulty head
     doing(j.type == HEAD_TEST ? "head self-check" : "clearing head faults");
     head::newSession();
@@ -407,7 +623,7 @@ static void run(void *) {
 // ---------------- front door ----------------
 void begin() {
   lock = xSemaphoreCreateMutex();
-  xTaskCreatePinnedToCore(run, "printer", 12288, nullptr, 3, &task, 1);
+  xTaskCreatePinnedToCore(run, "printer", 16384, nullptr, 3, &task, 1);
 }
 
 std::string submit(const Job &j) {

@@ -136,6 +136,11 @@ static void task(void *) {
   server.on("/", HTTP_GET, [] { if (allowed(false)) server.send_P(200, "text/html", WEB_PAGE); });
   server.on("/status", HTTP_GET, getStatus);
   server.on("/files", HTTP_GET, getFiles);
+  server.on("/light.csv", HTTP_GET, [] {                    // what the light sensor saw last
+    if (!allowed(false)) return;
+    File f = store::fs().open("/light.csv");
+    if (f) { server.streamFile(f, "text/csv"); f.close(); } else server.send(404, "text/plain", "not measured yet");
+  });
   server.on("/config", HTTP_GET, [] { if (allowed(false)) server.send(200, "text/plain", formatSettings(store::settings(), true).c_str()); });
   server.on("/config", HTTP_POST, [] { if (!allowed(true)) return; std::string e = notNow(); answer(e.size() ? e : store::replaceAll(arg("text"))); });
   server.on("/lut", HTTP_POST, [] { if (!allowed(true)) return; std::string e = notNow(); answer(e.size() ? e : store::chooseLut(arg("name"))); });

@@ -29,6 +29,10 @@ struct Settings {
   float mapSpacing = 150;          // mm between those points, at most (3 to 9 points each way)
   float probeDx = 0, probeDy = 0;  // probe pin relative to the head's zero point (the one led_x_mm is measured from)
   int ledMa[LED_COUNT] = {0, 0, 0, 0};   // 0 = leave the head's own stored value
+  // light sensor in the bed: where its pinhole is, measured like a pixel on the paper (see README); 0 = none
+  float sensorX = 0, sensorY = 0;
+  float sensorProbeDx = 8;         // the probe touches the plate this far beside the pinhole, in X
+  float lightRef = 0;              // dose every LED is matched to; 0 = take the weakest LED's at the next matching
   // extras
   int vacuum = 3;                  // relays to switch on while printing: bit 0 = relay 1 ... (V1 used 1 and 2)
   bool benchNoHead = false;        // allow X/Y moves with no head connected; printing stays refused

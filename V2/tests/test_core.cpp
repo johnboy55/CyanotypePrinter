@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include "../MainBoard/LightScan.h"
 #include "../MainBoard/Bmp.h"
 #include "../MainBoard/HeadLink.h"
 #include "../MainBoard/PrintPlan.h"
@@ -262,9 +263,43 @@ static void testSteps() {
   p.start(1000, 20000, 100000); p.next(); p.kill(); CHECK(p.next() == 0);
 }
 
+// ---------------- the light sensor's scan ----------------
+// A square with soft edges, its middle at (ox, oy), brighter to the right by lean per mm and darker towards its corners.
+static LightMap square(double amp, double size, double ox, double oy, double lean, double bow, double soft = .12) {
+  LightMap m;
+  auto edge = [&](double d) { return .5 * (1 + tanh((size / 2 - fabs(d)) / soft)); };
+  for (int i = 0; i < m.N; i++) for (int j = 0; j < m.N; j++) {
+    double x = m.at(i) - ox, y = m.at(j) - oy;
+    m.v[i][j] = (float)(amp * edge(x) * edge(y) * (1 + lean * x) * (1 - bow * (x * x + y * y)));
+  }
+  return m;
+}
+static void testLight() {
+  LightSquare q; float worst = 0;
+  float ref = 0;
+  CHECK(analyse(square(1000, 2, 0, 0, 0, 0), 2, q) == ""); ref = q.dose;
+  NEAR(q.dose, 1000, 10); NEAR(q.width, 2, .02); NEAR(q.darkest, 1, .04); NEAR(q.leanX, 0, .001);
+  for (double ox = -.3; ox <= .3; ox += .05) for (double oy = -.3; oy <= .3; oy += .075) {      // wherever it falls between the points
+    CHECK(analyse(square(1000, 2, ox, oy, 0, 0), 2, q) == "");
+    NEAR(q.offX, ox, .03); NEAR(q.offY, oy, .03); NEAR(q.width, 2, .06); NEAR(q.height, 2, .06);
+    worst = std::max(worst, fabsf(q.dose / ref - 1));
+  }
+  CHECK(worst < .005f);
+  CHECK(analyse(square(1000, 1.9, .1, 0, .1, .08), 2, q) == "");
+  NEAR(q.leanX, .1, .01); NEAR(q.leanY, 0, .01); CHECK(q.darkest > .7f && q.darkest < .85f); NEAR(q.width, 1.9, .05);
+  CHECK(analyse(square(1000, 2, .8, 0, 0, 0), 2, q).find("in X") != std::string::npos);
+  CHECK(analyse(square(1000, 2, 0, -.8, 0, 0), 2, q).find("in Y") != std::string::npos);
+  CHECK(analyse(LightMap(), 2, q) == "no light");
+  float d[4] = {1000, 800, 1000, 1250}, t[4]; ref = 0;
+  CHECK(matchTrims(d, 4, ref, t) == "" && ref == 800); NEAR(t[3], .64, 1e-5); NEAR(t[1], 1, 1e-6);
+  for (int k = 0; k < 4; k++) NEAR(t[k] * d[k], 800, .01);
+  ref = 900; CHECK(matchTrims(d, 4, ref, t) == "" && ref == 900); NEAR(t[1], 1.125, 1e-5);
+  ref = 5000; CHECK(matchTrims(d, 4, ref, t) != ""); d[2] = 0; ref = 0; CHECK(matchTrims(d, 4, ref, t).find("LED 3") == 0);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1) sd = argv[1];
-  testLink(); testLut(); testPlan(); testBmp(); testSettings(); testSteps();
+  testLink(); testLut(); testPlan(); testBmp(); testSettings(); testSteps(); testLight();
   printf("%d checks, %d failed\n", checks, failed);
   return failed ? 1 : 0;
 }
